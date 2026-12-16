@@ -1,13 +1,16 @@
 #!/bin/sh
-# Copies neos.js into each mod whose main.js imports "./neos.js".
+# Copies each lib/*.js into the mods with a file that imports it as "./<name>.js".
 # --check: copy nothing, list stale copies, exit 1 if any.
 cd "$(dirname "$0")/.." || exit 1
 status=0
-for main in mods/*/main.js; do
-  grep -q '"./neos.js"' "$main" || continue
-  copy="${main%main.js}neos.js"
-  cmp -s lib/neos.js "$copy" && continue
-  if [ "$1" = --check ]; then echo "stale: $copy"; status=1
-  else cp lib/neos.js "$copy" && echo "copied: $copy"; fi
+for lib in lib/*.js; do
+  name="${lib#lib/}"
+  for mod in mods/*/; do
+    grep -qs "from \"./$name\"" "$mod"*.js || continue
+    copy="$mod$name"
+    cmp -s "$lib" "$copy" && continue
+    if [ "$1" = --check ]; then echo "stale: $copy"; status=1
+    else cp "$lib" "$copy" && echo "copied: $copy"; fi
+  done
 done
 exit $status

@@ -5,6 +5,7 @@
     "version": "0.1.12"
   },
   "toast": "grand-mole",
+  "link_handlers": ["neos-alius"],
   "type": "row",
   "children": [
     {
@@ -157,7 +158,7 @@
                 "px": 368
               },
               "min": 280,
-              "max": 900,
+              "max": 2400,
               "hidden": true
             }
           ],

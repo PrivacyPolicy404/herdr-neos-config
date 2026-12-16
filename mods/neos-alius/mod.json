@@ -1,7 +1,10 @@
 {
   "place": "none",
+  "link_handlers": [
+    { "kind": "file", "pattern": "." }
+  ],
   "cloned_from": {
     "name": "files",
-    "version": "0.1.18"
+    "version": "0.1.21"
   }
 }
