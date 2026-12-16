@@ -7,7 +7,7 @@ import { ask, Menu } from "./menu.js";
 import { cacheImage, cleanCache, download, fileTypes, listFiles, openOutside, reveal } from "./download.js";
 import { goneIn, markColor, summary } from "./git.js";
 import { fileIcon } from "./icons.js";
-import { SHAPE, chip } from "./neos.js";
+import { SHAPE, chip, tilde } from "./neos.js";
 import { ROW, isTop, markOf, onScreen, repoLabel, storeOf, sweep, touch } from "./repos.js";
 import { OPEN, basename, commonTypes, frontMatter, isDocument, isImage, isMarkdown, isSvg, lineRange, matches, rank, resolveLink, sections, under } from "./util.js";
 
@@ -658,7 +658,7 @@ export default class Files extends View {
           .when(on, el => el.bg(t.selected)).hover(s => s.bg(t.hover))
           .on_click((_e, cx) => { if (!this.types.delete(ext)) this.types.add(ext); this.index(cx); this.lookUp(cx); cx.notify(); }).child(`.${ext}`);
       })))
-      .child(div().flex_none().px(14).pt(7).text_size(11.5).text_color(t.dim).truncate().child(`${this.on ? this.on + " · " : ""}${this.root ?? ""}`))
+      .child(div().flex_none().px(14).pt(7).text_size(11.5).text_color(t.dim).truncate().child(`${this.on ? this.on + " · " : ""}${tilde(this.root)}`))
       .children(notes.map(text => div().flex_none().px(14).pt(8).text_size(12).text_color(t.dim).child(text)))
       .child(div().flex_1().min_h(0).relative().when(rows.length > 0, el => el
         .child(div().size_full().p(6).child(v_virtual_list(id, rows.length, ROW, i => rows[i].key,
@@ -713,7 +713,7 @@ export default class Files extends View {
     };
     return v_flex().flex_1().min_h(0)
       .child(h_flex().id("files-bar").on_scroll_wheel(wheel).flex_none().h(34).px(8).gap(3).items_center()
-        .child(div().flex_1().min_w(0).truncate().px(6).text_size(11.5).text_color(t.dim).child(`${tab.on ? tab.on + " · " : ""}${tab.path}`))
+        .child(div().flex_1().min_w(0).truncate().px(6).text_size(11.5).text_color(t.dim).child(`${tab.on ? tab.on + " · " : ""}${rel ?? tilde(tab.path)}`))
         .when(changed, el => el.child(chip(18).id("files-changes").cursor_pointer()
           .text_size(11).text_color(t.blocked).hover(s => s.bg(t.hover)).on_click(() => this.showChange(rel)).child("Changes →")))
         .when(md || isSvg(tab.path), el => el.child(div().id("files-mode").flex_none().px(9).py(4).rounded_full().text_size(11.5).cursor_pointer().text_color(t.muted).hover(s => s.bg(t.hover))
