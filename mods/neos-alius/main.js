@@ -414,7 +414,7 @@ export default class Files extends View {
 
   // Agents rewrite documents while you read them; only the one on screen is re-read.
   reload(cx) {
-    if (this.doc && window()?.active !== false && window()?.visible !== false) this.load(this.doc, cx);
+    if (this.doc && window()?.active !== false && window()?.visible !== false && (this.paneOnly || onScreen("files"))) this.load(this.doc, cx);
   }
 
   edit(tab) {
