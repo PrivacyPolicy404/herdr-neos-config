@@ -82,13 +82,13 @@ export default class Picker extends View {
           if (ctx.status === "done" && mine.some((a) => a.shell) && !mine.some((a) => a.status === "done")) ctx = { ...ctx, status: "working" };
           return { w, ctx, mine, team: teamOf(mine.map((a) => a.address)) };
         })
-        .filter((c) => !f || [w.name, c.ctx.name, ...c.mine.flatMap((a) => [a.program?.name ?? "", prOf(a)])].join(" ").toLowerCase().includes(f));
+        .filter((c) => !f || [w.name, c.ctx.name, ...c.mine.flatMap((a) => [a.title ?? "", a.program?.name ?? "", prOf(a)])].join(" ").toLowerCase().includes(f));
       return { w, ctxs };
     });
     const out = [];
     // ponytail: seq orders by last change, not by time in status like the panel's own clock.
     const ranked = all
-      .filter((a) => !f || [a.space_name, a.tab_name, a.program?.name ?? "", prOf(a)].join(" ").toLowerCase().includes(f))
+      .filter((a) => !f || [a.space_name, a.tab_name, a.title ?? "", a.program?.name ?? "", prOf(a)].join(" ").toLowerCase().includes(f))
       .sort((x, y) => (RANK[y.status] ?? 0) - (RANK[x.status] ?? 0) || y.seq - x.seq);
     let sec = null;
     for (const a of ranked) {
