@@ -1,7 +1,7 @@
 // The Files panel: a lazy tree of the focused pane's folder, files in tabs, rendered
 // Markdown, search, and a right-click menu. props.file draws one document as a pane.
 import { View, div, image, svg } from "gpui-kit";
-import { v_flex, h_flex, Editor, EditorState, Input, InputState, ScrollHandle, TextView } from "gpui-base";
+import { v_flex, h_flex, Editor, EditorState, Input, InputState, ScrollHandle, Scrollbar, TextView } from "gpui-base";
 import { spaces, panes, focused, exec, readTextFile, watchFolder, theme, settings, window, props, run, notify, shared, setShared, checking } from "herdr";
 import { ask, Menu } from "./menu.js";
 import { cacheImage, cleanCache, download, listFiles, openOutside, reveal } from "./download.js";
@@ -60,7 +60,7 @@ function location() {
 }
 const key = () => JSON.stringify(location());
 const LANG = { ts: "js", tsx: "js", mts: "js", cts: "js", jsx: "js", mjs: "js", toml: "yaml", jsonc: "json", svelte: "html", vue: "html" };
-const PER_FOLDER = 500, TOTAL = 5000, SAVED = "neos-alius.tabs";
+const PER_FOLDER = 500, TOTAL = 5000, SAVED = "neos-alius.tabs", PANES = "neos-alius.panes", TO_PANE = "neos-alius.to-pane", ZOOM = "neos-alius.zoom";
 
 async function directory(path, on) {
   const windowsDirectory = async () => {
@@ -277,6 +277,44 @@ export default class Files extends View {
     });
   }
 
+  // Document panes by the token in their props, so "Open in a pane" adds a tab to one on screen.
+  async openPane(path, on, cx) {
+    const tab = spaces().find(s => s.active)?.tabs.find(c => c.active)?.id;
+    const live = panes(), known = Object.entries(shared(PANES) ?? {}).filter(([, id]) => live.some(p => p.pane === id));
+    const there = known.find(([, id]) => live.some(p => p.pane === id && p.tab === tab));
+    if (there) {
+      setShared(TO_PANE, { to: there[0], path, on, at: Date.now() });
+      run("pane.focus", { pane: there[1] });
+      return;
+    }
+    const token = `${Date.now()}`, before = new Set(live.map(p => p.pane));
+    run("pane.split", { direction: "right", mod: "neos-alius", props: { file: path, on, token } });
+    for (let n = 0; n < 40; n++) {
+      const made = panes().find(p => p.mod === "neos-alius" && !before.has(p.pane));
+      if (made) return setShared(PANES, { ...Object.fromEntries(known), [token]: made.pane });
+      await cx.sleep(50);
+    }
+  }
+
+  // A click focuses its pane first, so a pane without a token is the focused one.
+  closePane() {
+    const own = panes().filter(p => p.mod === "neos-alius"), token = props()?.token, f = focused();
+    const id = (token && own.find(p => p.pane === shared(PANES)?.[token])?.pane) ?? own.find(p => p.pane === f?.pane)?.pane;
+    if (id) return run("pane.close", { pane: id });
+    const shown = own.filter(p => p.tab === f?.tab);
+    if (shown.length === 1) run("pane.close", { pane: shown[0].pane });
+    else notify({ title: "Click inside the pane, then close it", level: "info" });
+  }
+
+  zoom(tab) { return isImage(tab.path) && !tab.code ? tab.zoom ?? 1 : shared(ZOOM) ?? 1; }
+
+  setZoom(tab, value, cx) {
+    value = Math.round(Math.min(4, Math.max(0.5, value)) * 100) / 100;
+    if (isImage(tab.path) && !tab.code) tab.zoom = value;
+    else setShared(ZOOM, value);
+    cx.notify();
+  }
+
   goToLine(tab) {
     if (!tab.line || !tab.editor) return;
     tab.editor.set_selected_range(lineRange(tab.source, tab.line));
@@ -301,6 +339,7 @@ export default class Files extends View {
   closeTab(tab, cx) {
     const i = this.tabs.indexOf(tab);
     if (i < 0) return;
+    if (this.paneOnly && this.tabs.length === 1) return this.closePane();
     tab.editor?.release(); tab.editor = null;
     this.tabs.splice(i, 1);
     if (this.at > i || this.at >= this.tabs.length) this.at--;
@@ -345,7 +384,7 @@ export default class Files extends View {
       catch (e) { error = String(e?.message ?? e); }
       tab.loading = false; tab.checked = Date.now();
       if (!this.tabs.includes(tab) || (error && tab.image) || (asset === tab.image && error === tab.error)) return;
-      tab.image = asset; tab.error = error;
+      tab.image = asset; tab.error = error; tab.fit = null;
       cx.notify();
     });
   }
@@ -434,7 +473,7 @@ export default class Files extends View {
         this.say(`Opening ${basename(path)}…`, cx);
         const to = await openOutside(path, on, part => this.say(`Downloading ${basename(path)}… ${Math.round(part * 100)}%`, cx));
         this.say(to ? `Downloaded: ${basename(to)}` : null, cx, to);
-      } else if (action === "pane") run("pane.split", { direction: "right", mod: "neos-alius", props: { file: path, on } });
+      } else if (action === "pane") await this.openPane(path, on, cx);
       else if (action === "tab") run("tab.new", { name: basename(path), mod: "neos-alius", props: { file: path, on } });
       else if (action === "path") { cx.write_to_clipboard(path); this.say("Path copied", cx); }
       else if (action === "content") {
@@ -485,9 +524,10 @@ export default class Files extends View {
       .children(this.tabs.map((x, i) => tab(`files-tab-${x.id}`, name(x), this.at === i, cx => this.select(i, cx))
         .on_mouse_down("middle", (_e, cx) => this.closeTab(x, cx))
         .on_mouse_down("right", (_e, cx) => { cx.stop_propagation(); this.popup(x.path, x.on, false, cx); })
-        .when(!this.paneOnly || this.tabs.length > 1, el => el.child(div().id(`files-close-${x.id}`).flex_none().rounded_full().p(3).hover(s => s.bg(t.border))
+        .child(div().id(`files-close-${x.id}`).flex_none().rounded_full().p(3).hover(s => s.bg(t.border))
           .on_click((_e, cx) => { cx.stop_propagation(); this.closeTab(x, cx); })
-          .child(svg("mods/workspace-chrome/x.svg").size(10).text_color(t.dim))))));
+          .child(svg("mods/workspace-chrome/x.svg").size(10).text_color(t.dim)))))
+      .when(this.paneOnly === true, el => el.child(div().flex_1()).child(this.button("files-close-pane", "x", false, () => this.closePane(), t)));
   }
 
   field(state, t) {
@@ -527,37 +567,58 @@ export default class Files extends View {
   }
 
   document(tab, t) {
-    const md = isMarkdown(tab.path), hits = this.hits(), font = settings();
+    const md = isMarkdown(tab.path), hits = this.hits(), font = settings(), zoom = this.zoom(tab);
     const pill = (id, label, action) => div().id(id).flex_none().px(11).py(5).rounded_full().border_1().border_color(t.border).text_size(12).cursor_pointer()
       .text_color(t.foreground).hover(s => s.bg(t.hover)).on_click((_e, cx) => cx.spawn(cx => this.act(action, tab.path, tab.on, cx))).child(label);
     let body;
-    if (isImage(tab.path) && !tab.code && tab.image) body = h_flex().id(`files-image-${tab.id}`).flex_1().min_h(0).w_full().p(12).items_center().justify_center().overflow_hidden()
-      .child(image(tab.image).max_w_full().max_h_full());
+    if (isImage(tab.path) && !tab.code && tab.image) body = h_flex().id(`files-image-${tab.id}`).flex_1().min_h(0).w_full().p(12)
+      .when(zoom === 1 || !tab.fit, el => el.items_center().justify_center().overflow_hidden()
+        .child(div().id(`files-fit-${tab.id}`).max_w_full().max_h_full().on_size_change(size => { tab.fit = { width: size.width / font.zoom, height: size.height / font.zoom }; })
+          .child(image(tab.image).max_w_full().max_h_full())))
+      .when(Boolean(zoom !== 1 && tab.fit), el => el.items_start().overflow_scroll()
+        .child(image(tab.image).flex_none().w(tab.fit.width * zoom).h(tab.fit.height * zoom)));
     else if (tab.text === null) body = v_flex().flex_1().p(14).gap(10).text_color(t.dim).child(tab.error || "Loading file…")
       .when(Boolean(tab.error) && !tab.error.includes("no longer"), el => el.child(h_flex().gap(8)
         .when(isDocument(tab.path), el => el.child(pill("files-outside", "Open in its default app", "outside")))
         .child(pill("files-save", "Download", "download"))));
-    else if (!this.rendered(tab)) body = tab.editor ? Editor.new(tab.editor).font_family(font.font_family).text_size(font.font_size).flex_1().min_h(0) : div().flex_1();
+    else if (!this.rendered(tab)) body = tab.editor ? Editor.new(tab.editor).font_family(font.font_family).text_size(font.font_size * zoom).flex_1().min_h(0) : div().flex_1();
     else {
-      const view = (id, text) => TextView.markdown(id, text).selectable(true).on_link_click((url, cx) => this.follow(url, tab, cx));
-      if (!hits.length) body = div().flex_1().min_h(0).w_full().pl(16).pr(4).py(8).child(view(`files-doc-${tab.id}`, tab.text).scrollable(true).size_full());
+      const view = (id, text) => TextView.markdown(id, text).text_size(13 * zoom).selectable(true).on_link_click((url, cx) => this.follow(url, tab, cx));
+      // scrollable(true) takes the wheel before the zoom layer while it can scroll; a plain area does not.
+      // A long text still uses it, because it draws only what shows.
+      const area = (id, build) => v_flex().relative().flex_1().min_h(0).w_full()
+        .child(build(v_flex().id(id).size_full().overflow_y_scroll().px(16).py(8)))
+        .child(Scrollbar.vertical(id).absolute().inset_0());
+      if (!hits.length) body = tab.text.length > 150000
+        ? div().flex_1().min_h(0).w_full().pl(16).pr(4).py(8).child(view(`files-doc-${tab.id}`, tab.text).scrollable(true).size_full())
+        : area(`files-page-${tab.id}`, el => el.child(div().flex_none().w_full().child(view(`files-doc-${tab.id}`, tab.text))));
       else {
         const parts = this.parts(tab), current = hits[this.hit];
-        body = v_flex().id(`files-find-${tab.id}`).flex_1().min_h(0).w_full().overflow_y_scrollbar().track_scroll(this.docScroll).px(16).py(8).gap(10)
+        body = area(`files-found-${tab.id}`, el => el.track_scroll(this.docScroll).gap(10)
           .children(parts.map((p, i) => {
             let el = view(`files-part-${i}-${tab.id}`, p.text);
             for (const h of hits) if (h.start >= p.start && h.end <= p.start + p.text.length) el = el.highlight_range(h.start - p.start, h.end - p.start, h === current ? t.accent : t.selection);
             return div().flex_none().w_full().child(el);
-          }));
+          })));
       }
     }
+    const wheel = (e, cx) => {
+      if (!e.modifiers.control && !e.modifiers.platform) return;
+      cx.stop_propagation();
+      this.setZoom(tab, this.zoom(tab) * Math.exp(Math.max(-0.2, Math.min(0.2, e.delta.y * 0.002))), cx);
+    };
     return v_flex().flex_1().min_h(0)
-      .child(h_flex().flex_none().h(34).px(8).gap(3).items_center()
+      .child(h_flex().id("files-bar").on_scroll_wheel(wheel).flex_none().h(34).px(8).gap(3).items_center()
         .child(div().flex_1().min_w(0).truncate().px(6).text_size(11.5).text_color(t.dim).child(`${tab.on ? tab.on + " · " : ""}${tab.path}`))
         .when(Boolean(!this.paneOnly && tab.on === this.on && this.marks[tab.path]), el => el.child(chip(18).id("files-changes").cursor_pointer()
           .text_size(11).text_color(t.blocked).hover(s => s.bg(t.hover)).on_click(() => run("layout.select", { stack: "panel-body", child: "changes" })).child("Changes →")))
         .when(md || isSvg(tab.path), el => el.child(div().id("files-mode").flex_none().px(9).py(4).rounded_full().text_size(11.5).cursor_pointer().text_color(t.muted).hover(s => s.bg(t.hover))
           .on_click((_e, cx) => { tab.code = !tab.code; tab.error = null; if (tab.code) this.edit(tab); if (!md) this.load(tab, cx); this.hit = 0; this.save(); cx.notify(); }).child(tab.code ? "Preview" : "Source")))
+        .when(tab.text !== null || Boolean(tab.image), el => el
+          .child(this.button("files-smaller", "minus", false, cx => this.setZoom(tab, zoom / 1.1, cx), t))
+          .when(zoom !== 1, el => el.child(div().id("files-zoom").flex_none().px(5).py(4).rounded_full().text_size(11.5).cursor_pointer().text_color(t.muted).hover(s => s.bg(t.hover))
+            .on_click((_e, cx) => this.setZoom(tab, 1, cx)).child(`${Math.round(zoom * 100)}%`)))
+          .child(this.button("files-larger", "plus", false, cx => this.setZoom(tab, zoom * 1.1, cx), t)))
         .child(this.button("files-find", "search", this.finding === true, () => { this.finding = !this.finding; if (this.finding) this.finder.focus(); else this.finder.blur(); }, t))
         .when(!this.paneOnly, el => el.child(this.button("files-pane", "panel-right", false, cx => cx.spawn(cx => this.act("pane", tab.path, tab.on, cx)), t)))
         .child(this.button("files-down", "archive", false, cx => cx.spawn(cx => this.act("download", tab.path, tab.on, cx)), t)))
@@ -565,13 +626,21 @@ export default class Files extends View {
         .child(div().flex_none().px(4).text_size(11.5).text_color(t.dim).child(this.find ? (hits.length ? `${this.hit + 1}/${hits.length}` : "0") : ""))
         .child(this.button("files-prev", "chevron-left", false, () => this.jump(-1), t))
         .child(this.button("files-next", "chevron-right", false, () => this.jump(1), t))))
-      .child(body)
+      // Painted last, so Ctrl+wheel reaches this layer before the document under it.
+      .child(v_flex().relative().flex_1().min_h(0).w_full().child(body)
+        .child(div().id("files-wheel").absolute().inset_0().on_scroll_wheel(wheel)))
       .when(tab.cut === true, el => el.child(div().flex_none().px(14).py(6).text_size(11.5).text_color(t.dim).child("Long file: showing the first 400,000 characters")));
   }
 
   render(cx) {
     if (this.menu) return this.menu.render(cx);
-    if (!this.paneOnly) {
+    if (this.paneOnly) {
+      const request = shared(TO_PANE);
+      if (request && request.to === props()?.token && this.took !== request.at) {
+        this.took = request.at;
+        if (Date.now() - request.at < 30000) cx.spawn(async cx => { this.open(request.path, request.on ?? null, cx); });
+      }
+    } else {
       this.take(shared(OPEN), cx);
       if (!this.readingPane() && key() !== this.context?.key) this.refresh(cx);
       else this.refreshIfDue(cx);
