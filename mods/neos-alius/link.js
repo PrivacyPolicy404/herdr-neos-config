@@ -1,7 +1,8 @@
-// Ctrl-click (Cmd-click on macOS) on a file path in a terminal opens it in the Files panel.
-import { exec, notify, run, setShared, settings, window } from "herdr";
+// Ctrl-click (Cmd-click on macOS) on a file path in a remote terminal opens it in the Files panel.
+// A local path goes to Herdr's own opener.
+import { exec, notify, run, setShared } from "herdr";
 import { listFiles } from "./download.js";
-import { OPEN, linkPaths, psq } from "./util.js";
+import { OPEN, linkPaths } from "./util.js";
 
 // Prints "f" or "d" and the absolute path of the first spelling that exists, looked up
 // from the terminal's folder and then from its repo. Prints the folder searched if none does.
@@ -31,18 +32,10 @@ async function locate(paths, cwd, on) {
 
 export async function handleLink({ link, source }) {
   const on = source.machine ?? null, paths = linkPaths(link.raw);
-  let hit;
-  if (!on && window()?.platform === "windows" && !settings()?.wsl) {
-    if (!link.path) return "pass";
-    const r = await exec("powershell", ["-NoProfile", "-Command", `Test-Path -LiteralPath ${psq(link.path)} -PathType Leaf`]);
-    if (r.stdout.trim() !== "True") return "pass";
-    hit = { kind: "f", path: link.path };
-  } else {
-    hit = await locate(link.path ? [link.path] : paths, source.cwd, on);
-    if (!on && hit?.kind !== "f") return "pass";
-  }
+  if (!on) return "pass";
+  const hit = await locate(link.path ? [link.path] : paths, source.cwd, on);
   if (hit?.kind !== "f") {
-    notify({ title: hit ? "This link is a folder" : "File not found", body: `${on ? on + " · " : ""}${hit?.path ?? paths.at(-1)}`, level: "warning" });
+    notify({ title: hit ? "This link is a folder" : "File not found", body: `${on} · ${hit?.path ?? paths.at(-1)}`, level: "warning" });
     return "handled";
   }
   setShared(OPEN, { path: hit.path, on, line: link.line ?? null, at: Date.now() });
