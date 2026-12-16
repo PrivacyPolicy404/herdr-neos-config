@@ -3,7 +3,7 @@
 
 import { div, image, svg } from "gpui-kit";
 import { h_flex, v_flex } from "gpui-base";
-import { home, keys, layout, panes, shared, window } from "herdr";
+import { home, keys, layout, openOverlay, panes, shared, window } from "herdr";
 
 // Corner radii for every mod, as CSS variables would hold them. The pane radius in
 // layouts/neos.json is SHAPE.lg. Pills use .rounded_full().
@@ -94,6 +94,13 @@ export function label(tab, lead) {
   const path = /^[~/]|^[A-Za-z]:\\/.test((lead.title ?? "").replace(/^[^\p{L}\p{N}~/]+/u, ""));
   const telling = live && live !== lead.terminal && live !== prog && !path && !live.includes("@") && live.toLowerCase() !== lead.program.key;
   return (tab.name === prog || !tab.named) && telling ? live : base;
+}
+
+// Opens the rename prompt for `tab`, filled with the name it shows, selected.
+export function renameTab(tab) {
+  if (!tab) return;
+  openOverlay({ mod: "prompt", kind: "dialog", width: 380, height: 216,
+    props: { title: "rename tab", value: label(tab, leadOf(tab.id)), hint: "empty: its number", command: { name: "tab.rename", args: { id: tab.id } } } });
 }
 
 // A program's icon from the app's program table: a one-color glyph or a picture.

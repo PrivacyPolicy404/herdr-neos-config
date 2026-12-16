@@ -30,7 +30,7 @@ Each mod is a clone of a stock Herdr mod. Clones get no Herdr updates.
 
   ![air-hummingbird](shots/air-hummingbird.png)
 
-- `neo-space` (clone of `spaces`): shows spaces in order and where each tab lives, not agent state. A space groups work, not a folder, so it shows no folder, branch or color. Every space is a rounded surface in the card fill, with no border and 4 px between spaces. Folded, it shows its name and tab count (highlighted when you are in it). Open, its tabs hang under the name from a tree line (├ for each tab, a rounded └ for the last), each with its folder and `@branch`, and the active tab is highlighted. Opening a space only adds its tabs, so nothing above it moves. Tabs and spaces keep their ↑ahead ↓behind. Click a tab to show it. While an open space's tabs scroll by, its header sticks to the top of the list in the card's fill, with a quiet line under it, and the next space's header pushes it away, as in Slack.
+- `neo-space` (clone of `spaces`): shows spaces in order and where each tab lives, not agent state. A space groups work, not a folder, so it shows no folder, branch or color. Every space is a rounded surface in the card fill, with no border and 4 px between spaces. Folded, it shows its name and tab count (highlighted when you are in it). Open, its tabs hang under the name from a tree line (├ for each tab, a rounded └ for the last), each with its folder and `@branch`, and the active tab is highlighted. Opening a space only adds its tabs, so nothing above it moves. Tabs and spaces keep their ↑ahead ↓behind. Click a tab to show it. Right-click a tab or a space to rename it or copy its name. While an open space's tabs scroll by, its header sticks to the top of the list in the card's fill, with a quiet line under it, and the next space's header pushes it away, as in Slack.
 
   ![neo-space](shots/neo-space.png)
 
@@ -50,7 +50,7 @@ Each mod is a clone of a stock Herdr mod. Clones get no Herdr updates.
 
   ![grand-mole](shots/grand-mole.png)
 
-- `dark-panther` (clone of `menu`): a pane's menu has Rename, and shortcuts show as `⌘⇧D`.
+- `dark-panther` (clone of `menu`): a pane's menu has Rename, a tab's and a space's menu have Copy name, and shortcuts show as `⌘⇧D`.
 
   ![dark-panther](shots/dark-panther.png)
 
