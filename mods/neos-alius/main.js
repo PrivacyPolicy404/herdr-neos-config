@@ -8,8 +8,8 @@ import { cacheImage, cleanCache, download, fileTypes, listFiles, openOutside, re
 import { goneIn, markColor, summary } from "./git.js";
 import { fileIcon } from "./icons.js";
 import { SHAPE, chip, tilde } from "./neos.js";
-import { ROW, isTop, markOf, onScreen, repoLabel, storeOf, sweep, touch } from "./repos.js";
-import { OPEN, basename, commonTypes, frontMatter, isDocument, isImage, isMarkdown, isSvg, lineRange, matches, rank, resolveLink, sections, under } from "./util.js";
+import { ROW, isTop, markOf, onScreen, repoLabel, storeOf, sweep, touch, under } from "./repos.js";
+import { OPEN, basename, commonTypes, frontMatter, isDocument, isImage, isMarkdown, isSvg, lineRange, matches, rank, resolveLink, sections } from "./util.js";
 
 // The panels share data in one VM, but their host tasks belong to separate copies.
 const scans = globalThis[Symbol.for("herdr.repoStatus.v2")] ??= new Map();

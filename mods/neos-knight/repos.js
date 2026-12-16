@@ -3,9 +3,21 @@
 // A repository goes by its path relative to the folder: "api", "." or ".." for the one around it.
 import { div, svg } from "gpui-kit";
 import { h_flex } from "gpui-base";
-import { exec, layout, settings, window } from "herdr";
+import { exec, focused, layout, panes, settings, spaces, terminals, window } from "herdr";
 
-const under = (root, path) => `${/[\\/]$/.test(root) ? root : root + "/"}${path}`;
+/** `path` inside the folder `root`. */
+export const under = (root, path) => `${/[\\/]$/.test(root) ? root : root + "/"}${path}`;
+
+/** { cwd, on } of the repo to show: the focused terminal's `agent.folder` label (the repo its agent last
+ *  edited, from claude/hooks/herdr-folder.sh), else its pane's cwd, else the space's folder. */
+export function location() {
+  const space = spaces().find((s) => s.active), f = focused();
+  const pane = f?.pane ? panes().find(p => p.pane === f.pane) : null;
+  const on = f?.pane === null ? (f.terminal?.includes("/") ? f.terminal.split("/")[0] : null) : space?.machine ?? null;
+  const folder = f?.terminal ? terminals().find(t => t.address === f.terminal)?.labels?.["agent.folder"] : null;
+  return { cwd: folder || pane?.cwd || f?.cwd || space?.folder, on };
+}
+
 const onWindows = on => !on && window()?.platform === "windows" && !settings()?.wsl;
 // Single quotes for PowerShell, which reads curly single quotes as quotes too.
 const psq = text => "'" + String(text).replace(/['‘’‚‛]/g, "$&$&") + "'";

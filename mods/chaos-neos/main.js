@@ -1,20 +1,11 @@
 import { View, div, svg, PathBuilder } from "gpui-kit";
 import { v_flex, h_flex, Scrollbar, v_virtual_list } from "gpui-base";
-import { spaces, panes, focused, terminals, exec, watchFolder, theme, window } from "herdr";
+import { exec, watchFolder, theme, window } from "herdr";
 import { MONO, duration, SHAPE, chip } from "./neos.js";
 import { parseLog, layout } from "./lanes.js";
-import { ROW as LINE, isTop, onScreen, projectRow, storeOf, sweep } from "./repos.js";
+import { ROW as LINE, isTop, location, onScreen, projectRow, storeOf, sweep, under } from "./repos.js";
 
-// The focused terminal's `agent.folder` label first, then the pane's cwd, then the space folder.
-function location() {
-  const space = spaces().find((s) => s.active), f = focused();
-  const pane = f?.pane ? panes().find(p => p.pane === f.pane) : null;
-  const on = f?.pane === null ? (f.terminal?.includes("/") ? f.terminal.split("/")[0] : null) : space?.machine ?? null;
-  const folder = f?.terminal ? terminals().find(t => t.address === f.terminal)?.labels?.["agent.folder"] : null;
-  return { cwd: folder || pane?.cwd || f?.cwd || space?.folder, on };
-}
 const key = () => JSON.stringify(location());
-const under = (root, path) => `${/[\\/]$/.test(root) ? root : root + "/"}${path}`;
 // The project around the folder; the ones inside go by their path.
 const HERE = "";
 

@@ -1,8 +1,8 @@
 import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex, InputState, Input, Scrollbar, v_virtual_list } from "gpui-base";
-import { spaces, panes, focused, terminals, agents, exec, readTextFile, watchFolder, theme, settings, window, shared, setShared } from "herdr";
+import { focused, agents, exec, readTextFile, watchFolder, theme, settings, window, shared, setShared } from "herdr";
 import { SHAPE, chip } from "./neos.js";
-import { ROW, isTop, onScreen, projectName, projectRow, storeOf, sweep } from "./repos.js";
+import { ROW, isTop, location, onScreen, projectName, projectRow, storeOf, sweep, under } from "./repos.js";
 
 // The panels share data in one VM, but their host tasks belong to separate copies.
 const scans = globalThis[Symbol.for("herdr.repoStatus.v2")] ??= new Map();
@@ -48,16 +48,7 @@ async function repoStatus(root, on, { after, visiting, urgent, allowInactive }, 
   return null;
 }
 
-function location() {
-  const space = spaces().find((s) => s.active), f = focused();
-  const pane = f?.pane ? panes().find(p => p.pane === f.pane) : null;
-  const on = f?.pane === null ? (f.terminal?.includes("/") ? f.terminal.split("/")[0] : null) : space?.machine ?? null;
-  // The focused terminal's `agent.folder` label: the repo the agent in it last edited (claude/hooks/herdr-folder.sh).
-  const folder = f?.terminal ? terminals().find(t => t.address === f.terminal)?.labels?.["agent.folder"] : null;
-  return { cwd: folder || pane?.cwd || f?.cwd || space?.folder, on };
-}
 const key = () => JSON.stringify(location());
-const under = (root, path) => `${/[\\/]$/.test(root) ? root : root + "/"}${path}`;
 // The focused terminal, when it runs an agent: comments on diff lines go there.
 const commentTarget = () => { const t = focused()?.terminal; return t && agents().some(a => a.address === t) ? t : null; };
 // Reads write nothing under .git (no index refresh or lock, no fsmonitor cookie):

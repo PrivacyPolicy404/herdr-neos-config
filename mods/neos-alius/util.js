@@ -1,8 +1,9 @@
 // Pure helpers: paths, search, Markdown splitting. No host calls here.
+import { under } from "./repos.js";
+
 export const isMarkdown = path => /\.(md|mdx|markdown|mdown)$/i.test(path);
 export const basename = path => path.split(/[\\/]/).pop() || path;
 export const dirname = path => path.replace(/[\\/][^\\/]*$/, "") || "/";
-export const under = (root, path) => `${/[\\/]$/.test(root) ? root : root + "/"}${path}`;
 // Single quotes for PowerShell, which reads curly single quotes as quotes too.
 export const psq = text => "'" + String(text).replace(/['‘’‚‛]/g, "$&$&") + "'";
 
