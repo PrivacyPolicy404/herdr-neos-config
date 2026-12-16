@@ -1,5 +1,6 @@
 // Copies a file from any machine to this computer, byte for byte, and lists a project's files.
 import { appHome, exec, home, settings, window, writeTextFile } from "herdr";
+import { SKIP_HOME } from "./repos.js";
 import { basename, extension, hash, isDocument, psq } from "./util.js";
 
 const CHUNK = 720000; // Base64 of it fits writeTextFile's 1 MiB.
@@ -119,6 +120,7 @@ list() { printf '\\001%s\\000' "$1"; git -C "./$1" ls-files -z --cached --others
 for d; do [ -e "./$d/.git" ] && list "$d"; done
 if [ -n "$walk" ]; then
   n=$#; for d; do set -- "$@" -path "./$d" -o; done; shift "$n"
+  ${SKIP_HOME}
   printf '\\001-\\000'
   find . -maxdepth 7 \\( "$@" -name .git -o -name node_modules -o -name .venv -o -name .cache -o -name __pycache__ \\) -prune -o -type f -print0 2>/dev/null | head -c 2000000
 fi; printf '\\001+\\000'; } | head -c 7000000`;
