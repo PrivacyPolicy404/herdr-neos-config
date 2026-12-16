@@ -6,8 +6,8 @@
 
 import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex, InputState, Input } from "gpui-base";
-import { MONO, icon, RANK, SECTION, withShell, duration, statusMark, infoLine, agentLine, hasLine, SHAPE } from "./neos.js";
-import { agents, spaces, terminals, run, hc, theme, settings, props, closeOverlay, shared, setShared } from "herdr";
+import { MONO, icon, RANK, SECTION, withShell, duration, statusMark, infoLine, agentLine, hasLine, leadOf, label, SHAPE } from "./neos.js";
+import { agents, panes, spaces, terminals, run, hc, theme, settings, props, closeOverlay, shared, setShared } from "herdr";
 
 const PICK = new Set(["agent", "ctx", "new", "space"]);
 
@@ -74,28 +74,31 @@ export default class Picker extends View {
       addrs.forEach(walk);
       return n;
     };
+    const ps = panes();
+    const names = new Map(spaces().flatMap((w) => w.tabs).map((tab) => [tab.id, label(tab, leadOf(tab.id, ps))]));
+    const nameOf = (a) => names.get(a.tab) ?? a.tab_name;
     const groups = spaces().map((w) => {
       const ctxs = w.tabs
         .map((ctx) => {
           const mine = all.filter((a) => a.tab === ctx.id);
           // Herdr's tab word counts a shell agent as done; drop that when no other agent is.
           if (ctx.status === "done" && mine.some((a) => a.shell) && !mine.some((a) => a.status === "done")) ctx = { ...ctx, status: "working" };
-          return { w, ctx, mine, team: teamOf(mine.map((a) => a.address)) };
+          return { w, ctx, name: names.get(ctx.id), mine, team: teamOf(mine.map((a) => a.address)) };
         })
-        .filter((c) => !f || [w.name, c.ctx.name, ...c.mine.flatMap((a) => [a.title ?? "", a.program?.name ?? "", prOf(a)])].join(" ").toLowerCase().includes(f));
+        .filter((c) => !f || [w.name, c.name, ...c.mine.flatMap((a) => [a.title ?? "", a.program?.name ?? "", prOf(a)])].join(" ").toLowerCase().includes(f));
       return { w, ctxs };
     });
     const out = [];
     // ponytail: seq orders by last change, not by time in status like the panel's own clock.
     const ranked = all
-      .filter((a) => !f || [a.space_name, a.tab_name, a.title ?? "", a.program?.name ?? "", prOf(a)].join(" ").toLowerCase().includes(f))
+      .filter((a) => !f || [a.space_name, nameOf(a), a.title ?? "", a.program?.name ?? "", prOf(a)].join(" ").toLowerCase().includes(f))
       .sort((x, y) => (RANK[y.status] ?? 0) - (RANK[x.status] ?? 0) || y.seq - x.seq);
     let sec = null;
     for (const a of ranked) {
       const rank = RANK[a.status] ?? 0;
       if (sec?.rank !== rank) out.push((sec = { kind: "sec", rank, status: a.status, count: 0 }));
       sec.count++;
-      out.push({ kind: "agent", a, h: hasLine(agentLine(a.address)) ? 50 : 32 });
+      out.push({ kind: "agent", a, name: nameOf(a), h: hasLine(agentLine(a.address)) ? 50 : 32 });
     }
     const listed = groups.filter((p) => p.ctxs.length);
     const add = (p) => {
@@ -238,7 +241,7 @@ export default class Picker extends View {
             .when(Boolean(pic), (el) => el.child(pic))
             .child(h_flex().flex_1().min_w(0).gap(5).items_center()
               .child(div().min_w(0).max_w(260).truncate().text_color(a.status === "idle" && !on ? t.muted : t.foreground).when(a.focused, (x) => x.font_semibold()).child(a.space_name))
-              .child(div().flex_1().min_w(0).truncate().text_color(t.dim).child(`· ${a.tab_name}`)))
+              .child(div().flex_1().min_w(0).truncate().text_color(t.dim).child(`· ${r.name}`)))
             .when(Boolean(d?.since), (el) => el.child(div().flex_none().font_family(MONO).text_size(10.5).text_color(a.status === "idle" ? t.dim : t[a.status] ?? t.dim).child(duration(Date.now() - d.since))))
             .child(statusMark(t, a.status, true)))
           .when(r.h > 32, (el) => el.child(infoLine(t, `pk-${a.address}`, d)));
@@ -258,7 +261,7 @@ export default class Picker extends View {
         .hover((s) => s.bg(t.hover))
         .on_click(() => this.go(r))
         .child(statusMark(t, r.ctx.status, true))
-        .child(div().flex_1().truncate().text_color(t.foreground).when(here, (d) => d.font_semibold()).child(r.ctx.name))
+        .child(div().flex_1().truncate().text_color(t.foreground).when(here, (d) => d.font_semibold()).child(r.name))
         .when(r.ctx.status === "blocked", (el) => el.child(div().text_size(11).text_color(t.blocked).child("needs you")))
         .when(r.ctx.status === "done", (el) => el.child(div().text_size(11).text_color(t.done).child("finished")))
         .child(div().text_size(11).text_color(t.dim).child(who + (r.team ? `  +${r.team}` : "")));

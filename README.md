@@ -34,7 +34,7 @@ Each mod is a clone of a stock Herdr mod. Clones get no Herdr updates.
 
   ![neo-space](shots/neo-space.png)
 
-- `aqua-dolphin` (clone of `picker`, `cmd-p` and `cmd-k`): opens as a centered Herdr dialog, which dims the window. It lists agents first, in the Agents panel's priority sections, and opens on the most urgent agent you are not in. All spaces fold below. Its agent rows use the Agents panel's row parts from `lib/neos.js`, and each agent's line data, which `flare-scarab` puts on `globalThis`. The search also matches an agent's terminal title, which is the session name in Claude Code, and its PR number (`12273` or `#12273`). `cmd-]` and `cmd-[` step through agents in that order. The space tile shows the first letter or digit of the name, so a name that starts with an emoji gets a letter.
+- `aqua-dolphin` (clone of `picker`, `cmd-p` and `cmd-k`): opens as a centered Herdr dialog, which dims the window. It lists agents first, in the Agents panel's priority sections, and opens on the most urgent agent you are not in. All spaces fold below. A tab has the same name here as in the tab strip: an unnamed tab shows its agent's title, not its number. Its agent rows use the Agents panel's row parts from `lib/neos.js`, and each agent's line data, which `flare-scarab` puts on `globalThis`. The search also matches an agent's terminal title, which is the session name in Claude Code, and its PR number (`12273` or `#12273`). `cmd-]` and `cmd-[` step through agents in that order. The space tile shows the first letter or digit of the name, so a name that starts with an emoji gets a letter.
 
   ![aqua-dolphin](shots/aqua-dolphin.png)
 
