@@ -1,8 +1,12 @@
-// A lazy file browser for the focused pane's folder, with bounded read-only previews.
+// The Files panel: a lazy tree of the focused pane's folder, files in tabs, rendered
+// Markdown, search, and a right-click menu. props.file draws one document as a pane.
 import { View, div, svg } from "gpui-kit";
-import { v_flex, h_flex, Editor, EditorState } from "gpui-base";
-import { spaces, panes, focused, exec, readTextFile, watchFolder, theme, settings, window, run } from "herdr";
+import { v_flex, h_flex, Editor, EditorState, Input, InputState, ScrollHandle, TextView } from "gpui-base";
+import { spaces, panes, focused, exec, readTextFile, watchFolder, theme, settings, window, props, run, notify, shared, setShared, checking } from "herdr";
+import { ask, Menu } from "./menu.js";
+import { download, listFiles, reveal } from "./download.js";
 import { SHAPE, chip } from "./neos.js";
+import { basename, frontMatter, isMarkdown, matches, rank, resolveLink, sections, under } from "./util.js";
 
 // The panels share data in one VM, but their host tasks belong to separate copies.
 const scans = globalThis[Symbol.for("herdr.repoStatus.v2")] ??= new Map();
@@ -56,7 +60,7 @@ function location() {
 }
 const key = () => JSON.stringify(location());
 const LANG = { ts: "js", tsx: "js", mts: "js", cts: "js", jsx: "js", mjs: "js", toml: "yaml", jsonc: "json", svelte: "html", vue: "html" };
-const PER_FOLDER = 500, TOTAL = 5000;
+const PER_FOLDER = 500, TOTAL = 5000, SAVED = "neos-alius.tabs";
 
 async function directory(path, on) {
   const windowsDirectory = async () => {
@@ -69,7 +73,7 @@ async function directory(path, on) {
     const result = JSON.parse(r.stdout || "[]");
     return Array.isArray(result) ? result : [result];
   };
-  if (!on && window()?.platform === "windows") return windowsDirectory();
+  if (!on && window()?.platform === "windows" && !settings()?.wsl) return windowsDirectory();
   const script = 'n=0; for p in "$1"/* "$1"/.[!.]* "$1"/..?*; do [ -e "$p" ] || [ -L "$p" ] || continue; name=${p##*/}; [ "$name" = .git ] && continue; if [ -d "$p" ]; then kind=d; else kind=f; fi; printf "%s\\0%s\\0" "$kind" "$name"; n=$((n+1)); [ "$n" -gt 500 ] && break; done; test -d "$1"';
   let r;
   try { r = await exec("sh", ["-c", script, "files", path], { on }); }
@@ -85,6 +89,21 @@ async function directory(path, on) {
 
 export default class Files extends View {
   init(_props, cx) {
+    const p = props() ?? {};
+    if (p.menu) { this.menu = new Menu(cx); return; }
+    this.tabs = []; this.at = -1; this.query = ""; this.find = ""; this.hit = 0;
+    this.docScroll = ScrollHandle.new();
+    this.finder = InputState.new({ placeholder: "Find in document…" });
+    this.finder.on("change", (_e, cx) => { this.find = this.finder.value(); this.hit = 0; this.jump(0); cx.notify(); });
+    this.finder.on("submit", (_e, cx) => { this.jump(1); cx.notify(); });
+    cx.timer.every(5000, cx => this.reload(cx));
+    if (p.file) { this.paneOnly = true; this.open(p.file, p.on ?? null, cx); return; }
+    this.search = InputState.new({ placeholder: "Search files…" });
+    this.search.on("change", (_e, cx) => { this.query = this.search.value(); this.index(cx); cx.notify(); });
+    if (!checking()) {
+      const saved = shared(SAVED);
+      if (Array.isArray(saved?.tabs)) for (const t of saved.tabs.slice(0, 30)) if (typeof t?.path === "string") this.tabs.push(this.tab(t.path, t.on ?? null, t.code === true));
+    }
     this.saved = new Map();
     this.entries = new Map(); this.folders = new Set(); this.pending = new Set(); this.marks = {};
     this.refresh(cx);
@@ -124,31 +143,38 @@ export default class Files extends View {
   }
 
   current(context) {
-    return this.context === context && key() === context.key;
+    return this.context === context && (key() === context.key || this.readingPane());
   }
 
   async loadFolder(path, context) {
     const { on, cwd: root } = context;
-    const entries = await directory(path ? `${root}/${path}` : root, on);
+    const entries = await directory(path ? under(root, path) : root, on);
     if (!this.current(context) || (path && !this.folders.has(path))) return;
     const used = [...this.entries.entries()].filter(([p]) => p !== path).reduce((n, [, e]) => n + e.length, 0);
     this.entries.set(path, entries.slice(0, Math.max(0, Math.min(PER_FOLDER, TOTAL - used))).sort((a, b) => Number(b.dir) - Number(a.dir) || a.name.localeCompare(b.name)));
     if (entries.length > PER_FOLDER || used + entries.length > TOTAL) this.limited = true;
   }
 
+  // A document pane has no folder of its own: the tree stays where it was.
+  readingPane() {
+    const f = focused(), pane = f?.pane && panes().find(p => p.pane === f.pane);
+    return Boolean(this.context && pane && pane.mod === "neos-alius" && this.context.space === f.space);
+  }
+
   refresh(cx) {
-    const { cwd, on } = location(), next = key();
+    const keep = this.readingPane();
+    const { cwd, on } = keep ? this.context : location(), next = keep ? this.context.key : key();
     const visiting = next !== this.context?.key;
     if (visiting) {
       if (this.context) {
-        this.saved.set(this.context.key, { folders: this.folders, file: this.file });
+        this.saved.set(this.context.key, { folders: this.folders });
         this.context.watch?.pending?.cancel();
       }
       const saved = this.saved.get(next);
-      this.context = { key: next, cwd, on, dirtyAt: 0 }; this.root = cwd; this.on = on; this.entries = new Map(); this.folders = new Set(saved?.folders);
-      this.pending = new Set(); this.marks = {}; this.show(null); this.error = null; this.limited = false;
+      this.context = { key: next, cwd, on, dirtyAt: 0, space: focused()?.space }; this.root = cwd; this.on = on; this.entries = new Map(); this.folders = new Set(saved?.folders);
+      this.pending = new Set(); this.marks = {}; this.files = null; this.error = null; this.limited = false;
       this.loading = false;
-      if (saved?.file) this.show(saved.file, cx);
+      if (this.query || this.onlyMd) this.index(cx);
     }
     const context = this.context;
     const now = Date.now();
@@ -194,7 +220,7 @@ export default class Files extends View {
           if (request.urgent && request.after > started) context.catchUp = true;
           if (status?.code === 0) for (const entry of status.stdout.split("\0").filter(Boolean).slice(0, TOTAL)) {
             const xy = entry.slice(0, 2);
-            marks[`${root}/${entry.slice(3)}`] = xy === "??" || xy.includes("A") ? "A" : xy.includes("U") ? "U" : xy.includes("D") ? "D" : "M";
+            marks[under(root, entry.slice(3))] = xy === "??" || xy.includes("A") ? "A" : xy.includes("U") ? "U" : xy.includes("D") ? "D" : "M";
           }
         } else {
           context.watchAt = Date.now();
@@ -231,32 +257,167 @@ export default class Files extends View {
     cx.notify();
   }
 
-  show(path, cx) {
-    this.code?.release(); this.code = null; this.file = path; this.fileError = null;
-    if (!path || !cx) return;
-    const context = this.context, root = this.root, on = this.on;
+  // ---- documents ----
+
+  tab(path, on, code = false) { return { id: `${on ?? ""}:${path}`, path, on, code, text: null, error: null, editor: null }; }
+  get doc() { return this.tabs[this.at] ?? null; }
+
+  save() {
+    if (!this.paneOnly && !checking()) setShared(SAVED, { tabs: this.tabs.map(({ path, on, code }) => ({ path, on, code })) });
+  }
+
+  open(path, on, cx) {
+    let at = this.tabs.findIndex(t => t.path === path && t.on === on);
+    if (at < 0) { this.tabs.push(this.tab(path, on)); at = this.tabs.length - 1; this.save(); }
+    this.select(at, cx);
+  }
+
+  select(at, cx) {
+    this.at = at;
+    this.hit = 0;
+    if (this.doc) this.load(this.doc, cx);
+    cx.notify();
+  }
+
+  closeTab(tab, cx) {
+    const i = this.tabs.indexOf(tab);
+    if (i < 0) return;
+    tab.editor?.release(); tab.editor = null;
+    this.tabs.splice(i, 1);
+    if (this.at > i || this.at >= this.tabs.length) this.at--;
+    if (this.at >= 0) this.load(this.doc, cx);
+    this.save();
+    cx.notify();
+  }
+
+  load(tab, cx) {
+    if (tab.loading) return;
+    tab.loading = true;
     cx.spawn(async cx => {
+      let text = null, error = null;
       try {
-        const text = await readTextFile(`${root}/${path}`, { on });
-        if (this.file !== path || !this.current(context)) return;
-        if (text === null) { this.fileError = "This file is no longer available"; return; }
-        if (text.includes("\0")) { this.fileError = "Binary file · no text preview"; return; }
-        const t = theme(), ext = path.includes(".") ? path.split(".").pop() : "txt";
-        this.code = EditorState.new({ language: LANG[ext] ?? ext, readonly: true,
-          value: text.length > 400000 ? text.slice(0, 400000) + "\n… (file truncated)" : text,
-          syntax: { keyword: t.ansi5, string: t.ansi2, comment: t.dim, function: t.ansi4, type: t.ansi3, number: t.ansi1, constant: t.ansi6 } });
-      } catch { if (this.file === path && this.current(context)) this.fileError = "Cannot preview this file (binary, too large, or unreadable)"; }
-      finally { cx.notify(); }
+        text = await readTextFile(tab.path, { on: tab.on });
+        if (text === null) error = "This file is no longer available";
+        else if (text.includes("\0")) { text = null; error = "Binary file · no text preview (right-click its tab to download it)"; }
+      } catch { error = "Cannot preview this file (binary, over 1 MB, or unreadable)"; }
+      tab.loading = false;
+      if (!this.tabs.includes(tab)) return;
+      if (error && tab.text !== null && error.startsWith("Cannot preview")) return; // Keep the last good copy through a dropped connection.
+      if (text === tab.source && error === tab.error) return;
+      tab.source = text; tab.error = error;
+      tab.cut = text !== null && text.length > 400000;
+      tab.text = text === null ? null : frontMatter(tab.cut ? text.slice(0, 400000) : text);
+      tab.parts = null;
+      tab.editor?.release(); tab.editor = null;
+      if (text !== null && !isMarkdown(tab.path)) this.edit(tab);
+      else if (text !== null && tab.code) this.edit(tab);
+      cx.notify();
     });
   }
+
+  // Agents rewrite documents while you read them; only the one on screen is re-read.
+  reload(cx) {
+    if (this.doc && window()?.active !== false && window()?.visible !== false) this.load(this.doc, cx);
+  }
+
+  edit(tab) {
+    if (tab.editor || tab.source == null) return;
+    const t = theme(), name = basename(tab.path), ext = name.includes(".") ? name.split(".").pop().toLowerCase() : "txt";
+    tab.editor = EditorState.new({ language: isMarkdown(name) ? "markdown" : LANG[ext] ?? ext, readonly: true, value: tab.cut ? tab.source.slice(0, 400000) : tab.source,
+      syntax: { keyword: t.ansi5, string: t.ansi2, comment: t.dim, function: t.ansi4, type: t.ansi3, number: t.ansi1, constant: t.ansi6, heading: t.ansi4, link: t.ansi6, code: t.ansi2 } });
+    tab.editor.set_soft_wrap(isMarkdown(name));
+  }
+
+  rendered(tab) { return isMarkdown(tab.path) && !tab.code; }
+
+  hits() {
+    const tab = this.doc;
+    if (!tab || !this.finding || !this.find || tab.text === null) return [];
+    const text = this.rendered(tab) ? tab.text : tab.source, id = `${tab.id}|${tab.code}|${this.find}`;
+    if (this.found?.id !== id || this.found.text !== text) this.found = { id, text, list: matches(text, this.find) };
+    return this.found.list;
+  }
+
+  jump(step) {
+    const tab = this.doc, hits = this.hits();
+    if (!hits.length) return;
+    this.hit = (this.hit + step + hits.length) % hits.length;
+    const hit = hits[this.hit];
+    if (tab.editor && !this.rendered(tab)) tab.editor.set_selected_range(hit);
+    else {
+      const part = this.parts(tab).findLastIndex(p => p.start <= hit.start);
+      if (part >= 0) this.docScroll.scroll_to_item(part);
+    }
+  }
+
+  parts(tab) { return tab.parts ??= sections(tab.text); }
+
+  follow(link, tab, cx) {
+    const to = resolveLink(link, tab.path);
+    if (to?.url) cx.open_url(to.url);
+    else if (to?.path) this.open(to.path, tab.on, cx);
+  }
+
+  // ---- search, menu, downloads ----
+
+  index(cx) {
+    const context = this.context;
+    if (!context?.cwd || context.indexing || (this.files && Date.now() - this.filesAt < 30000)) return;
+    context.indexing = true;
+    cx.spawn(async cx => {
+      try {
+        const files = await listFiles(context.cwd, context.on);
+        if (this.context === context) { this.files = files; this.filesAt = Date.now(); this.filesError = null; }
+      } catch (e) { if (this.context === context) { this.files = []; this.filesAt = 0; this.filesError = String(e); } }
+      finally { context.indexing = false; cx.notify(); }
+    });
+  }
+
+  popup(path, on, dir, cx) {
+    cx.spawn(async cx => {
+      const action = await ask([
+        ...(dir ? [] : [
+          { label: "Download to this computer", icon: "workspace-chrome/archive", action: "download" },
+          { label: "Open in a pane", icon: "workspace-chrome/panel-right", action: "pane" },
+          { label: "Open in a tab", icon: "workspace-chrome/square", action: "tab" },
+          { label: "Copy contents", icon: "workspace-chrome/file-text", action: "content" },
+        ]),
+        { label: "Copy path", icon: "workspace-chrome/layers", action: "path" },
+      ], cx);
+      if (action) await this.act(action, path, on, cx);
+    });
+  }
+
+  async act(action, path, on, cx) {
+    try {
+      if (action === "download") {
+        this.say(`Downloading ${basename(path)}…`, cx);
+        const to = await download(path, on, part => this.say(`Downloading ${basename(path)}… ${Math.round(part * 100)}%`, cx));
+        this.say(`Downloaded: ${basename(to)}`, cx, to);
+      } else if (action === "pane") run("pane.split", { direction: "right", mod: "neos-alius", props: { file: path, on } });
+      else if (action === "tab") run("tab.new", { name: basename(path), mod: "neos-alius", props: { file: path, on } });
+      else if (action === "path") { cx.write_to_clipboard(path); this.say("Path copied", cx); }
+      else if (action === "content") {
+        const text = await readTextFile(path, { on });
+        if (text === null) throw new Error("This file is no longer available");
+        cx.write_to_clipboard(text); this.say("Contents copied", cx);
+      }
+    } catch (e) {
+      this.say(null, cx);
+      notify({ title: `Could not finish: ${basename(path)}`, body: String(e?.message ?? e), level: "error" });
+    }
+  }
+
+  say(text, cx, file = null) { this.status = text && { text, file, until: Date.now() + (file ? 20000 : 4000) }; cx.notify(); }
 
   rows(prefix, depth, out, t) {
     if (out.length >= TOTAL || depth > 40) return out;
     for (const entry of this.entries.get(prefix) ?? []) {
       if (out.length >= TOTAL) break;
-      const path = prefix ? `${prefix}/${entry.name}` : entry.name, open = this.folders.has(path), mark = this.marks[`${this.root}/${path}`];
+      const path = prefix ? `${prefix}/${entry.name}` : entry.name, open = this.folders.has(path), mark = this.marks[under(this.root, path)];
       out.push(h_flex().id(`file-${path}`).h(28).flex_none().pl(8 + depth * 18).pr(8).gap(7).items_center().rounded(SHAPE.md).cursor_pointer().hover(s => s.bg(t.hover))
-        .on_click((_e, cx) => entry.dir ? this.toggle(path, cx) : this.show(path, cx))
+        .on_click((_e, cx) => entry.dir ? this.toggle(path, cx) : this.open(under(this.root, path), this.on, cx))
+        .on_mouse_down("right", (_e, cx) => { cx.stop_propagation(); this.popup(under(this.root, path), this.on, entry.dir, cx); })
         .child(entry.dir ? svg(`mods/files/chevron-${open ? "down" : "right"}.svg`).size(12).flex_none().text_color(t.dim) : div().w(12).flex_none())
         .child(svg(`mods/files/${entry.dir ? "folder" : "file"}.svg`).size(14).flex_none().text_color(t.muted))
         .child(div().flex_1().min_w(0).truncate().child(entry.name))
@@ -266,24 +427,123 @@ export default class Files extends View {
     return out;
   }
 
+  // ---- drawing ----
+
+  button(id, icon, on, action, t) {
+    return div().id(id).flex_none().p(6).rounded_full().cursor_pointer().when(on, el => el.bg(t.selected)).hover(s => s.bg(t.hover))
+      .on_click((_e, cx) => { action(cx); cx.notify(); })
+      .child(svg(`mods/workspace-chrome/${icon}.svg`).size(14).text_color(on ? t.foreground : t.muted));
+  }
+
+  strip(t) {
+    const tab = (id, label, on, select) => h_flex().id(id).h(26).flex_none().max_w(190).px(11).gap(6).items_center().rounded_full().cursor_pointer()
+      .text_color(on ? t.foreground : t.muted).when(on, el => el.bg(t.selected)).when(!on, el => el.hover(s => s.bg(t.hover)))
+      .on_click((_e, cx) => select(cx)).child(div().min_w(0).truncate().child(label));
+    const name = x => this.tabs.some(o => o !== x && basename(o.path) === basename(x.path)) ? x.path.split(/[\\/]/).slice(-2).join("/") : basename(x.path);
+    return h_flex().id("files-strip").h(42).flex_none().pt(1).px(8).gap(3).items_center().overflow_x_scroll().border_b(1).border_color(t.border).text_size(12.5)
+      .when(!this.paneOnly, el => el.child(tab("files-tree", "Files", this.at < 0, cx => this.select(-1, cx))))
+      .children(this.tabs.map((x, i) => tab(`files-tab-${x.id}`, name(x), this.at === i, cx => this.select(i, cx))
+        .on_mouse_down("middle", (_e, cx) => this.closeTab(x, cx))
+        .on_mouse_down("right", (_e, cx) => { cx.stop_propagation(); this.popup(x.path, x.on, false, cx); })
+        .when(!this.paneOnly || this.tabs.length > 1, el => el.child(div().id(`files-close-${x.id}`).flex_none().rounded_full().p(3).hover(s => s.bg(t.border))
+          .on_click((_e, cx) => { cx.stop_propagation(); this.closeTab(x, cx); })
+          .child(svg("mods/workspace-chrome/x.svg").size(10).text_color(t.dim))))));
+  }
+
+  field(state, t) {
+    return h_flex().flex_1().min_w(0).h(28).px(10).gap(7).items_center().rounded(SHAPE.md).border_1().border_color(t.border)
+      .child(svg("mods/workspace-chrome/search.svg").size(13).flex_none().text_color(t.dim))
+      .child(Input.new(state).flex_1().h_full().text_size(12.5).text_color(t.foreground));
+  }
+
+  tree(t) {
+    const searching = Boolean(this.query.trim()) || this.onlyMd;
+    const note = text => div().p(8).text_size(12).text_color(t.dim).child(text);
+    let body;
+    if (searching) {
+      const { paths, more } = rank(this.files ?? [], this.query, this.onlyMd);
+      body = paths.map(path => h_flex().id(`files-hit-${path}`).h(28).flex_none().px(8).gap(7).items_center().rounded(SHAPE.md).cursor_pointer().hover(s => s.bg(t.hover))
+        .on_click((_e, cx) => this.open(under(this.root, path), this.on, cx))
+        .on_mouse_down("right", (_e, cx) => { cx.stop_propagation(); this.popup(under(this.root, path), this.on, false, cx); })
+        .child(svg("mods/files/file.svg").size(14).flex_none().text_color(t.muted))
+        .child(div().flex_none().max_w("70%").truncate().child(basename(path)))
+        .child(div().flex_1().min_w(0).truncate().text_size(11.5).text_color(t.dim).child(path.includes("/") ? path.slice(0, path.lastIndexOf("/")) : "")));
+      if (!this.files) body.push(note("Searching…"));
+      else if (this.filesError) body.push(note(this.filesError));
+      else if (!paths.length) body.push(note("No matches"));
+      if (more) body.push(note("More files match: narrow the search"));
+    } else {
+      body = this.rows("", 0, [], t);
+      if (this.error || !this.entries.get("")?.length) body.push(note(this.error || (this.loading ? "Loading files…" : this.root ? "No files" : "No folder")));
+      if (this.limited) body.push(note("File list limited to 500 entries per folder and 5,000 total"));
+    }
+    return v_flex().flex_1().min_h(0)
+      .child(h_flex().flex_none().px(8).pt(8).gap(6).items_center().child(this.field(this.search, t))
+        .child(div().id("files-md").flex_none().px(10).py(5).rounded_full().text_size(11.5).cursor_pointer().text_color(this.onlyMd ? t.foreground : t.muted)
+          .when(this.onlyMd === true, el => el.bg(t.selected)).hover(s => s.bg(t.hover))
+          .on_click((_e, cx) => { this.onlyMd = !this.onlyMd; if (this.onlyMd) this.index(cx); cx.notify(); }).child(".md")))
+      .child(div().flex_none().px(14).pt(7).text_size(11.5).text_color(t.dim).truncate().child(`${this.on ? this.on + " · " : ""}${this.root ?? ""}`))
+      .child(v_flex().id(searching ? "files-results" : "files-tree-list").flex_1().min_h(0).overflow_y_scrollbar().p(6).children(body));
+  }
+
+  document(tab, t) {
+    const md = isMarkdown(tab.path), hits = this.hits(), font = settings();
+    let body;
+    if (tab.text === null) body = div().flex_1().p(12).text_color(t.dim).child(tab.error || "Loading file…");
+    else if (!this.rendered(tab)) body = tab.editor ? Editor.new(tab.editor).font_family(font.font_family).text_size(font.font_size).flex_1().min_h(0) : div().flex_1();
+    else {
+      const view = (id, text) => TextView.markdown(id, text).selectable(true).on_link_click((url, cx) => this.follow(url, tab, cx));
+      if (!hits.length) body = div().flex_1().min_h(0).w_full().pl(16).pr(4).py(8).child(view(`files-doc-${tab.id}`, tab.text).scrollable(true).size_full());
+      else {
+        const parts = this.parts(tab), current = hits[this.hit];
+        body = v_flex().id(`files-find-${tab.id}`).flex_1().min_h(0).w_full().overflow_y_scrollbar().track_scroll(this.docScroll).px(16).py(8).gap(10)
+          .children(parts.map((p, i) => {
+            let el = view(`files-part-${i}-${tab.id}`, p.text);
+            for (const h of hits) if (h.start >= p.start && h.end <= p.start + p.text.length) el = el.highlight_range(h.start - p.start, h.end - p.start, h === current ? t.accent : t.selection);
+            return div().flex_none().w_full().child(el);
+          }));
+      }
+    }
+    return v_flex().flex_1().min_h(0)
+      .child(h_flex().flex_none().h(34).px(8).gap(3).items_center()
+        .child(div().flex_1().min_w(0).truncate().px(6).text_size(11.5).text_color(t.dim).child(`${tab.on ? tab.on + " · " : ""}${tab.path}`))
+        .when(Boolean(!this.paneOnly && tab.on === this.on && this.marks[tab.path]), el => el.child(chip(18).id("files-changes").cursor_pointer()
+          .text_size(11).text_color(t.blocked).hover(s => s.bg(t.hover)).on_click(() => run("layout.select", { stack: "panel-body", child: "changes" })).child("Changes →")))
+        .when(md, el => el.child(div().id("files-mode").flex_none().px(9).py(4).rounded_full().text_size(11.5).cursor_pointer().text_color(t.muted).hover(s => s.bg(t.hover))
+          .on_click((_e, cx) => { tab.code = !tab.code; if (tab.code) this.edit(tab); this.hit = 0; this.save(); cx.notify(); }).child(tab.code ? "Preview" : "Source")))
+        .child(this.button("files-find", "search", this.finding === true, () => { this.finding = !this.finding; if (this.finding) this.finder.focus(); else this.finder.blur(); }, t))
+        .when(!this.paneOnly, el => el.child(this.button("files-pane", "panel-right", false, cx => cx.spawn(cx => this.act("pane", tab.path, tab.on, cx)), t)))
+        .child(this.button("files-down", "archive", false, cx => cx.spawn(cx => this.act("download", tab.path, tab.on, cx)), t)))
+      .when(this.finding === true, el => el.child(h_flex().flex_none().px(8).pb(6).gap(4).items_center().child(this.field(this.finder, t))
+        .child(div().flex_none().px(4).text_size(11.5).text_color(t.dim).child(this.find ? (hits.length ? `${this.hit + 1}/${hits.length}` : "0") : ""))
+        .child(this.button("files-prev", "chevron-left", false, () => this.jump(-1), t))
+        .child(this.button("files-next", "chevron-right", false, () => this.jump(1), t))))
+      .child(body)
+      .when(tab.cut === true, el => el.child(div().flex_none().px(14).py(6).text_size(11.5).text_color(t.dim).child("Long file: showing the first 400,000 characters")));
+  }
+
   render(cx) {
-    if (key() !== this.context?.key) this.refresh(cx);
-    else this.refreshIfDue(cx);
-    const t = theme();
-    const font = this.code ? settings() : null;
-    return v_flex().id("files").size_full().min_h(0).rounded(SHAPE.lg).overflow_hidden().bg(t.background).border_1().border_color(t.border).text_color(t.foreground).text_size(13)
-      .child(h_flex().h(42).flex_none().px(14).gap(8).items_center().border_b(1).pt(1).border_color(t.border)
-        .when(Boolean(this.file), el => el.child(div().id("files-back").w(20).cursor_pointer().text_color(t.muted).on_click((_e, cx) => { this.show(null); cx.notify(); }).child("←")))
-        .child(div().font_semibold().child("Files"))
-        .child(div().flex_1().min_w(0).truncate().text_right().text_size(12).text_color(t.dim).child(this.file ?? this.root?.split(/[\\/]/).pop() ?? ""))
-        .when(Boolean(this.file && this.marks[`${this.root}/${this.file}`]), el => el.child(chip(18).id("files-changes").cursor_pointer()
-          .text_size(11).text_color(t.blocked).hover(s => s.bg(t.hover)).on_click(() => run("layout.select", { stack: "panel-body", child: "changes" }))
-          .child("Changes →"))))
-      .when(!this.file, el => el.child(v_flex().id("files-tree").flex_1().min_h(0).overflow_y_scrollbar().p(6).children(this.rows("", 0, [], t))
-        .when(Boolean(this.error) || !this.entries.get("")?.length, el => el.child(div().p(8).text_size(12).text_color(t.dim).child(this.error || (this.loading ? "Loading files…" : this.root ? "No files" : "No folder"))))
-        .when(this.limited, el => el.child(div().p(8).text_size(11).text_color(t.dim).child("File list limited to 500 entries per folder and 5,000 total")))))
-      .when(Boolean(this.file), el => el.child(this.code
-        ? Editor.new(this.code).font_family(font.font_family).text_size(font.font_size).flex_1().min_h(0)
-        : div().p(12).text_color(t.dim).child(this.fileError || "Loading file…")));
+    if (this.menu) return this.menu.render(cx);
+    if (!this.paneOnly) {
+      if (!this.readingPane() && key() !== this.context?.key) this.refresh(cx);
+      else this.refreshIfDue(cx);
+    }
+    const t = theme(), bare = this.paneOnly || props()?.bare === true, tab = this.doc;
+    const status = this.status && this.status.until > Date.now() ? this.status : null;
+    return v_flex().id("neos-alius").size_full().min_h(0).overflow_hidden().text_color(t.foreground).text_size(13)
+      .when(!bare, el => el.rounded(SHAPE.lg).bg(t.background).border_1().border_color(t.border))
+      .when(this.paneOnly === true, el => el.bg(t.background))
+      .child(this.strip(t))
+      .child(tab ? this.document(tab, t) : this.paneOnly ? div().flex_1() : this.tree(t))
+      .when(Boolean(status), el => el.child(h_flex().flex_none().px(14).py(8).gap(8).items_center().border_t(1).border_color(t.border).text_size(12)
+        .child(div().flex_1().min_w(0).truncate().child(status.text))
+        .when(Boolean(status.file), el => el.child(div().id("files-reveal").flex_none().cursor_pointer().text_color(t.accent)
+          .on_click((_e, cx) => cx.spawn(async () => { await reveal(status.file).catch(() => null); })).child("Show in folder")))));
+  }
+
+  close() {
+    if (this.menu) return this.menu.finish(null);
+    this.context?.watch?.pending?.cancel();
+    for (const tab of this.tabs) tab.editor?.release();
   }
 }

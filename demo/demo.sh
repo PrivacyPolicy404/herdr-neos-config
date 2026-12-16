@@ -52,7 +52,7 @@ up() {
   ln -s "$REPO/demo/neos-demo" "$HERDR_APP_HOME/mods/neos-demo"
   # The Agents panel reads git and PRs in the background too; Files opens src/fusion.ts.
   patch flare-scarab 'window()?.active === false' 'false'
-  patch neos-alius 'this.marks = {}; this.show(null);' 'this.marks = {}; this.show(null); if (!saved) this.show("src/fusion.ts", cx);'
+  patch neos-alius 'this.marks = {}; this.files = null;' 'this.marks = {}; this.files = null; if (!saved) this.open(under(this.root, "src/fusion.ts"), on, cx);'
   "$REPO/demo/repos.sh" >/dev/null
 
   (cd "$H" && exec herdr-app </dev/null >"$D/app.log" 2>&1) &
