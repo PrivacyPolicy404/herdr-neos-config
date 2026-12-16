@@ -56,18 +56,45 @@ export function sections(text) {
   return out;
 }
 
-/** Every word must appear in the path; names that match come before folders that do. */
-export function rank(paths, query, onlyMarkdown, limit = 300) {
-  const words = query.toLowerCase().split(/\s+/).filter(Boolean), hits = [];
-  for (const path of paths) {
-    if (onlyMarkdown && !isMarkdown(path)) continue;
-    const lower = path.toLowerCase();
-    if (!words.every(w => lower.includes(w))) continue;
-    const name = basename(lower);
-    hits.push({ path, score: words.reduce((n, w) => n + (name.startsWith(w) ? 0 : name.includes(w) ? 1 : 3), 0) });
+export const extension = path => isMarkdown(path) ? "md" : basename(path).match(/[^.]\.([a-z0-9]{1,8})$/i)?.[1].toLowerCase() ?? "";
+
+/**
+ * Searches `paths` a slice at a time; `pause` runs between slices and ends the search when it gives
+ * false. Every word must appear in the path. ".ts" or "*.ts" finds an extension or a name that
+ * starts so. types: a Set of extensions. keep: a last test of each path. Names that match come before folders that do.
+ */
+export async function rank(paths, query, types, keep, pause, limit = 1000) {
+  const words = query.toLowerCase().split(/\s+/).filter(Boolean).map(w => w.replace(/^\*(?=\.)/, "")), hits = [];
+  for (let from = 0; from < paths.length; from += 2000) {
+    if (from && !(await pause())) return null;
+    for (const path of paths.slice(from, from + 2000)) {
+      if (types.size && !types.has(extension(path))) continue;
+      const lower = path.toLowerCase(), name = lower.slice(lower.lastIndexOf("/") + 1);
+      let score = 0;
+      for (const w of words) {
+        const at = w[0] === "." ? (lower.endsWith(w) || name.startsWith(w) ? 0 : -1) : name.startsWith(w) ? 0 : name.includes(w) ? 1 : lower.includes(w) ? 3 : -1;
+        if (at < 0) { score = -1; break; }
+        score += at;
+      }
+      if (score >= 0 && keep(path)) hits.push({ path, score });
+    }
   }
-  hits.sort((a, b) => a.score - b.score || a.path.length - b.path.length || a.path.localeCompare(b.path));
+  if (hits.length > 5000 && !(await pause())) return null;
+  hits.sort((a, b) => a.score - b.score || a.path.length - b.path.length || (a.path < b.path ? -1 : 1));
   return { paths: hits.slice(0, limit).map(h => h.path), more: hits.length > limit };
+}
+
+/** The most common extensions, "md" first: [extension, count]. */
+export async function commonTypes(paths, pause, limit = 12) {
+  const count = new Map();
+  for (let from = 0; from < paths.length; from += 2000) {
+    if (from && !(await pause())) return [];
+    for (const path of paths.slice(from, from + 2000)) {
+      const ext = extension(path);
+      if (ext) count.set(ext, (count.get(ext) ?? 0) + 1);
+    }
+  }
+  return [...count].sort(([a, x], [b, y]) => Number(b === "md") - Number(a === "md") || y - x || (a < b ? -1 : 1)).slice(0, limit);
 }
 
 /** The shared key a clicked link is handed over in. */

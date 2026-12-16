@@ -3,6 +3,7 @@ import { v_flex, h_flex, Scrollbar, v_virtual_list } from "gpui-base";
 import { spaces, panes, focused, terminals, exec, watchFolder, theme, window } from "herdr";
 import { MONO, duration, SHAPE, chip } from "./neos.js";
 import { parseLog, layout } from "./lanes.js";
+import { ROW as LINE, isTop, onScreen, projectRow, storeOf, sweep } from "./repos.js";
 
 // The focused terminal's `agent.folder` label first, then the pane's cwd, then the space folder.
 function location() {
@@ -13,6 +14,9 @@ function location() {
   return { cwd: folder || pane?.cwd || f?.cwd || space?.folder, on };
 }
 const key = () => JSON.stringify(location());
+const under = (root, path) => `${/[\\/]$/.test(root) ? root : root + "/"}${path}`;
+// The project around the folder; the ones inside go by their path.
+const HERE = "";
 
 // Git reads that write nothing under .git.
 const READ = ["--no-optional-locks", "-c", "core.fsmonitor=false", "-c", "log.showSignature=false"];
@@ -39,17 +43,50 @@ export default class Graph extends View {
   init(_props, cx) {
     this.scope = localStorage.getItem("scope") === "current" ? "current" : "all";
     this.remotes = localStorage.getItem("remotes") !== "false";
-    this.commits = []; this.width = 1; this.open = new Map(); this.run = 0;
-    this.reload(cx);
+    this.saved = new Map();
+    this.visit(cx);
     cx.timer.every(1000, (cx) => this.tick(cx));
   }
 
-  // Re-reads on a new location, and polls a remote repo or one without a watch while the window is active.
+  // Follows the focused folder. While the panel shows, reads the open graphs that are due:
+  // a remote repo or one without a watch every 15 s.
   tick(cx) {
-    if (key() !== this.ctx?.key) return this.reload(cx);
-    if (this.ctx.watching || !window()?.active || Date.now() < this.ctx.pollAt) return;
-    this.reload(cx);
+    if (key() !== this.ctx?.key) return this.visit(cx);
+    const ctx = this.ctx;
+    if (!window()?.active || !onScreen("graph")) return;
+    if (ctx.store) {
+      sweep(ctx.store, "graph", new Set(), cx, () => this.ctx === ctx);
+      if (ctx.version !== ctx.store.version) { ctx.version = ctx.store.version; cx.notify(); }
+    }
+    for (const rel of ctx.expanded) {
+      const g = this.graph(rel);
+      if (!g.loading && (g.stale || (!g.watching && Date.now() >= (g.pollAt ?? 0)))) this.load(rel, cx);
+    }
   }
+
+  visit(cx) {
+    const { cwd, on } = location(), k = key();
+    for (const g of this.ctx?.graphs.values() ?? []) g.watch?.cancel();
+    if (this.ctx) this.saved.set(this.ctx.key, { expanded: this.ctx.expanded });
+    this.ctx = { key: k, cwd, on, store: cwd ? storeOf(cwd, on) : null, graphs: new Map(), expanded: this.saved.get(k)?.expanded ?? new Set([HERE]) };
+    if (cwd) for (const rel of new Set([HERE, ...this.ctx.expanded])) this.load(rel, cx);
+  }
+
+  // One project's history: commits, lanes, and the commits shown with their files.
+  graph(rel) {
+    const { graphs } = this.ctx;
+    if (!graphs.has(rel)) graphs.set(rel, { commits: [], width: 1, open: new Map(), branch: null, error: null, name: null, loading: false, run: 0 });
+    return graphs.get(rel);
+  }
+
+  fold(rel, cx) {
+    const { expanded } = this.ctx;
+    if (expanded.delete(rel)) this.graph(rel).watch?.cancel();
+    else { expanded.add(rel); this.load(rel, cx); }
+    cx.notify();
+  }
+
+  reload(cx) { for (const rel of this.ctx.expanded) this.load(rel, cx); }
 
   setScope(scope, cx) {
     this.scope = scope; localStorage.setItem("scope", scope);
@@ -68,85 +105,85 @@ export default class Graph extends View {
       ...(this.remotes ? [] : ["--decorate-refs-exclude=refs/remotes"]), FORMAT, ...revs, "--"];
   }
 
-  reload(cx) {
-    const { cwd, on } = location(), k = key();
-    if (k !== this.ctx?.key) {
-      this.ctx?.watch?.cancel();
-      this.ctx = { key: k, cwd, on };
-      this.commits = []; this.width = 1; this.open = new Map(); this.branch = null; this.error = null; this.loading = true;
-    }
-    const ctx = this.ctx, run = ++this.run;
-    ctx.pollAt = Date.now() + POLL;
-    if (!cwd) { this.loading = false; this.error = "No folder"; return; }
-    const current = () => this.ctx === ctx && this.run === run;
+  load(rel, cx) {
+    const ctx = this.ctx, { on } = ctx, cwd = rel ? under(ctx.cwd, rel) : ctx.cwd, g = this.graph(rel), run = ++g.run;
+    g.pollAt = Date.now() + POLL;
+    g.loading = true; g.stale = false;
+    const current = () => this.ctx === ctx && g.run === run;
     cx.spawn(async (cx) => {
       try {
         const git = (args) => exec("git", [...READ, ...args], { cwd, on });
-        const dir = await git(["rev-parse", "--path-format=absolute", "--git-common-dir"]);
+        const dir = await git(["rev-parse", "--path-format=absolute", "--git-common-dir", "--show-toplevel"]);
         if (!current()) return;
-        if (dir.code !== 0) { this.commits = []; this.branch = null; this.error = "Not a git repository"; return; }
-        if (!on) this.watch(dir.stdout.trim(), ctx, cx);
+        if (dir.code !== 0) { g.commits = []; g.branch = null; g.error = "Not a git repository"; return; }
+        const [common, top = ""] = dir.stdout.split(/\r?\n/);
+        g.name = top.split("/").pop() || null;
+        if (!on) this.watch(common, g, rel, ctx, cx);
         const [branch, log] = await Promise.all([git(["branch", "--show-current"]), git(this.logArgs())]);
         if (!current()) return;
         if (log.code !== 0) {
-          this.commits = []; this.branch = branch.stdout.trim() || null;
-          this.error = /unknown revision|does not have any commits/.test(log.stderr) ? "No commits yet" : log.stderr.trim();
+          g.commits = []; g.branch = branch.stdout.trim() || null;
+          g.error = /unknown revision|does not have any commits/.test(log.stderr) ? "No commits yet" : log.stderr.trim();
           return;
         }
+        const name = branch.stdout.trim();
+        if (g.log === log.stdout && g.name0 === name) return;
+        g.log = log.stdout; g.name0 = name;
         const commits = parseLog(log.stdout);
-        this.width = layout(commits);
-        this.commits = commits;
+        g.width = layout(commits);
+        g.commits = commits;
         const detached = commits.find((c) => c.refs.some((r) => r.kind === "head"));
-        this.branch = branch.stdout.trim() || (detached ? detached.hash.slice(0, 7) : "detached");
-        this.error = commits.length ? null : "No commits";
-        for (const hash of this.open.keys()) if (!commits.some((c) => c.hash === hash)) this.open.delete(hash);
+        g.branch = name || (detached ? detached.hash.slice(0, 7) : "detached");
+        g.error = commits.length ? null : "No commits";
+        for (const hash of g.open.keys()) if (!commits.some((c) => c.hash === hash)) g.open.delete(hash);
       } catch (e) {
-        if (current()) this.error = String(e);
+        if (current()) g.error = String(e);
       } finally {
-        if (current()) { this.loading = false; cx.notify(); }
+        if (current()) { g.loading = false; cx.notify(); }
       }
     });
   }
 
   // Re-reads when HEAD or a ref changes under the repo's common git dir (it holds every worktree's HEAD too).
-  watch(dir, ctx, cx) {
-    if (ctx.watching === dir) return;
-    ctx.watching = dir;
+  watch(dir, g, rel, ctx, cx) {
+    if (g.watching === dir) return;
+    g.watching = dir;
     cx.spawn(async (cx) => {
       try {
-        while (this.ctx === ctx) {
-          ctx.watch = watchFolder(dir);
-          const paths = await ctx.watch;
+        while (this.ctx === ctx && ctx.expanded.has(rel)) {
+          g.watch = watchFolder(dir);
+          const paths = await g.watch;
           if (this.ctx !== ctx) return;
-          if (paths.some((p) => p === dir || REF_PATH.test(p))) {
+          if (paths.some((p) => p === dir || REF_PATH.test(p.replace(/\\/g, "/")))) {
             await cx.sleep(150);
-            if (this.ctx === ctx) this.reload(cx);
+            if (this.ctx === ctx) g.stale = true;
           }
         }
+        g.watching = null;
       } catch {
-        if (this.ctx === ctx) ctx.watching = null;
+        if (this.ctx === ctx) g.watching = null;
       }
     });
   }
 
-  toggle(hash, cx) {
-    if (this.open.has(hash)) { this.open.delete(hash); cx.notify(); return; }
-    const ctx = this.ctx;
-    this.open.set(hash, null);
+  toggle(rel, hash, cx) {
+    const ctx = this.ctx, g = this.graph(rel);
+    if (g.open.has(hash)) { g.open.delete(hash); cx.notify(); return; }
+    g.open.set(hash, null);
     cx.spawn(async (cx) => {
-      const r = await exec("git", [...READ, "show", "--numstat", "--format=", "--diff-merges=first-parent", hash, "--"], { cwd: ctx.cwd, on: ctx.on })
+      const r = await exec("git", [...READ, "show", "--numstat", "--format=", "--diff-merges=first-parent", hash, "--"], { cwd: rel ? under(ctx.cwd, rel) : ctx.cwd, on: ctx.on })
         .catch((e) => ({ code: 1, stderr: String(e) }));
-      if (this.ctx !== ctx || !this.open.has(hash)) return;
-      this.open.set(hash, r.code === 0 ? parseNumstat(r.stdout) : [{ path: "Cannot read this commit", add: null, del: null }]);
+      if (this.ctx !== ctx || !g.open.has(hash)) return;
+      g.open.set(hash, r.code === 0 ? parseNumstat(r.stdout) : [{ path: "Cannot read this commit", add: null, del: null }]);
       cx.notify();
     });
     cx.notify();
   }
 
-  graphWidth() { return Math.max(44, Math.min(8 + this.width * LANE, 132)); }
+  graphWidth(g) { return Math.max(44, Math.min(8 + g.width * LANE, 132)); }
 
-  height(c) {
-    const files = this.open.get(c.hash);
+  height(c, g) {
+    const files = g.open.get(c.hash);
     if (files === undefined) return ROW;
     return ROW + Math.max(1, Math.min(files?.length ?? 1, FILES + 1)) * FILE + 6;
   }
@@ -186,8 +223,8 @@ export default class Graph extends View {
       .child(div().min_w(0).truncate().child(r.kind === "tag" ? `◆ ${r.name}` : r.name));
   }
 
-  row(c, t, w, now) {
-    const h = this.height(c), files = this.open.get(c.hash), tip = `${c.subject}\n${c.author} · ${c.hash.slice(0, 7)} · ${stamp(c.time)}`;
+  row(c, g, t, w, now) {
+    const h = this.height(c, g), files = g.open.get(c.hash), tip = `${c.subject}\n${c.author} · ${c.hash.slice(0, 7)} · ${stamp(c.time)}`;
     const shown = c.refs.slice(0, 2), more = c.refs.length - shown.length;
     return h_flex().w_full().h(h).flex_none().items_start().cursor_pointer().hover((s) => s.bg(t.hover)).when(files !== undefined, (el) => el.bg(t.raised))
       .child(div().relative().w(w).h(h).flex_none().overflow_hidden().children(this.lanes(c, t, w, h)))
@@ -212,9 +249,41 @@ export default class Graph extends View {
     return list;
   }
 
+  // The list as plain rows; only the ones on screen become elements. One project shows its
+  // commits alone; several show a foldable row each.
+  listRows(inside) {
+    const rows = [], { expanded, store } = this.ctx;
+    const commits = (rel, g) => { for (const c of g.commits) rows.push({ key: `${rel}\n${c.hash}`, rel, c, g, h: this.height(c, g) }); };
+    const here = this.graph(HERE);
+    if (!inside.length) { commits(HERE, here); return rows; }
+    for (const rel of [...(here.commits.length ? [HERE] : []), ...inside]) {
+      const g = this.graph(rel), open = expanded.has(rel), info = store?.repos.get(rel)?.info;
+      const state = { branch: info?.branch ?? g.branch ?? "", ahead: info?.ahead ?? 0, behind: info?.behind ?? 0, changes: [] };
+      rows.push({ key: `${rel}\n`, rel, head: true, name: rel || g.name || "", open, info: state, h: LINE });
+      if (!open) continue;
+      if (g.commits.length) commits(rel, g);
+      else rows.push({ key: `${rel}\nnote`, rel, note: g.error || "Loading history…", h: LINE });
+    }
+    return rows;
+  }
+
+  drawRow(r, t, now) {
+    if (r.c) return this.row(r.c, r.g, t, this.graphWidth(r.g), now);
+    if (r.head) return projectRow({ name: r.name, open: r.open, info: r.info }, t);
+    return div().w_full().h(LINE).flex_none().pl(27).py(6).text_color(t.dim).truncate().child(r.note);
+  }
+
+  pickRow(r, cx) {
+    if (r?.head) this.fold(r.rel, cx);
+    else if (r?.c) this.toggle(r.rel, r.c.hash, cx);
+  }
+
   render(cx) {
-    if (key() !== this.ctx?.key) this.reload(cx);
-    const t = theme(), w = this.graphWidth(), now = Date.now(), commits = this.commits;
+    if (key() !== this.ctx?.key) this.visit(cx);
+    const ctx = this.ctx, here = this.graph(HERE), t = theme(), now = Date.now();
+    const inside = [...ctx.store?.repos ?? []].filter(([rel, repo]) => repo.info && !isTop(rel)).map(([rel]) => rel).sort((a, b) => a.localeCompare(b));
+    const many = inside.length > 0, rows = this.listRows(inside);
+    const w = Math.max(44, ...[...ctx.expanded].map((rel) => this.graphWidth(this.graph(rel))));
     const segment = (value, label) => div().id(`scope-${value}`).h(22).px(8).flex().items_center().rounded_full().cursor_pointer()
       .when(this.scope === value, (el) => el.bg(t.background).text_color(t.foreground).border_1().border_color(t.border))
       .when(this.scope !== value, (el) => el.text_color(t.muted).hover((s) => s.text_color(t.foreground)))
@@ -222,13 +291,14 @@ export default class Graph extends View {
     const box = div().size(14).flex_none().rounded(SHAPE.xs).flex().items_center().justify_center()
       .when(this.remotes, (el) => el.bg(t.solid).text_color(t.solid_foreground).child(svg("mods/workspace-chrome/check.svg").size(10)))
       .when(!this.remotes, (el) => el.border(1.5).border_color(t.input));
-    const empty = this.error || (this.loading ? "Loading history…" : null);
+    const empty = !ctx.cwd ? "No folder" : !here.error || here.loading ? "Loading history…" : !ctx.store.found ? "Looking for repositories…" : here.error;
     return v_flex().id("graph").size_full().min_h(0).rounded(SHAPE.lg).overflow_hidden().bg(t.background).border_1().border_color(t.border).text_color(t.foreground).text_size(12)
       .child(h_flex().h(42).flex_none().px(14).gap(8).items_center().border_b(1).pt(1).border_color(t.border)
         .child(div().text_size(13).font_semibold().child("Graph"))
-        .when(Boolean(this.branch), (el) => el.child(chip(20).flex_shrink(1).min_w(0).gap(4).bg(t.ansi2 + "1f").text_color(t.ansi2).text_size(11)
+        .when(many, (el) => el.child(div().flex_1()).child(chip(16).text_size(10).text_color(t.muted).child(`${inside.length + (here.commits.length ? 1 : 0)} projects`)))
+        .when(!many && Boolean(here.branch), (el) => el.child(chip(20).flex_shrink(1).min_w(0).gap(4).bg(t.ansi2 + "1f").text_color(t.ansi2).text_size(11)
           .child(svg("mods/workspace-chrome/git-branch.svg").size(11).flex_none())
-          .child(div().min_w(0).truncate().child(this.branch)))))
+          .child(div().min_w(0).truncate().child(here.branch)))))
       .child(h_flex().h(40).flex_none().px(10).gap(12).items_center().border_b(1).pt(1).border_color(t.border)
         .child(h_flex().p(2).gap(2).rounded_full().bg(t.raised).child(segment("all", "All branches")).child(segment("current", "Current")))
         .child(h_flex().id("remotes").gap(6).items_center().cursor_pointer().on_click((_e, cx) => this.toggleRemotes(cx))
@@ -238,11 +308,11 @@ export default class Graph extends View {
         .child(div().flex_1().child("Description"))
         .child(div().flex_none().child("Date")))
       .child(div().flex_1().min_h(0).relative()
-        .when(Boolean(empty) && !commits.length, (el) => el.child(div().p(12).text_color(t.dim).child(empty)))
-        .when(commits.length > 0, (el) => el
-          .child(div().size_full().child(v_virtual_list("graph-list", commits.length, commits.map((c) => this.height(c)), (i) => commits[i].hash,
-            (range) => commits.slice(range.start, range.end).map((c) => this.row(c, t, w, now))).size_full()
-            .on_item_click((hash, cx) => this.toggle(hash, cx))))
+        .when(!rows.length, (el) => el.child(div().p(12).text_color(t.dim).child(empty)))
+        .when(rows.length > 0, (el) => el
+          .child(div().size_full().child(v_virtual_list("graph-list", rows.length, rows.map((r) => r.h), (i) => rows[i].key,
+            (range) => rows.slice(range.start, range.end).map((r) => this.drawRow(r, t, now))).size_full()
+            .on_item_click((key, cx) => this.pickRow(rows.find((r) => r.key === key), cx))))
           .child(Scrollbar.vertical("graph-list").viewport_from_layout().absolute().inset_0())));
   }
 }

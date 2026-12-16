@@ -1,6 +1,6 @@
 // Copies a file from any machine to this computer, byte for byte, and lists a project's files.
 import { appHome, exec, home, settings, window, writeTextFile } from "herdr";
-import { basename, hash, isDocument, psq } from "./util.js";
+import { basename, extension, hash, isDocument, psq } from "./util.js";
 
 const CHUNK = 720000; // Base64 of it fits writeTextFile's 1 MiB.
 const MAX = 100 * 1024 * 1024;
@@ -112,20 +112,51 @@ export function reveal(path) {
   return exec("xdg-open", [path.replace(/\/[^/]*$/, "")]);
 }
 
-/** Every file of a project, relative to its folder: Git's list, else a bounded walk. */
-export async function listFiles(cwd, on) {
+// Prints every file of the folder and of the repositories given as arguments.
+const LIST = `walk=1; git ls-files -z --cached --others --exclude-standard >/dev/null 2>&1 && walk=
+list() { printf '\\001%s\\000' "$1"; git -C "./$1" ls-files -z --cached --others --exclude-standard 2>/dev/null | head -c 2000000; }
+{ [ -z "$walk" ] && list .
+for d; do [ -e "./$d/.git" ] && list "$d"; done
+if [ -n "$walk" ]; then
+  n=$#; for d; do set -- "$@" -path "./$d" -o; done; shift "$n"
+  printf '\\001-\\000'
+  find . -maxdepth 7 \\( "$@" -name .git -o -name node_modules -o -name .venv -o -name .cache -o -name __pycache__ \\) -prune -o -type f -print0 2>/dev/null | head -c 2000000
+fi; printf '\\001+\\000'; } | head -c 7000000`;
+
+/** The files under a folder, relative to it: Git's list for it and for the repositories inside, else a bounded walk.
+ *  `pause` runs between the folders of a long list and ends it when it gives false. */
+export async function listFiles(cwd, on, repos = [], pause = async () => true) {
+  if (!onWindows(on)) {
+    // A "\x01" starts each list, with its folder; "-" is the walk, which leaves the repositories out.
+    try {
+      const r = await exec("sh", ["-c", `${LIST}; :`, "list", ...repos], { cwd, on, timeout: 60000 }), out = new Set();
+      let short = false, cut = true; // Until the "+" that ends a whole list.
+      for (const part of r.stdout.split("\x01").slice(1)) {
+        const [folder, ...files] = part.split("\0"), prefix = folder === "." || folder === "-" ? "" : `${folder}/`;
+        if (folder === "+") { cut = false; break; }
+        if (files.pop()) short = true; // What follows the last \0: nothing, or a name cut by a limit.
+        for (let i = 0; i < files.length; i++) {
+          const f = files[i];
+          if (f && !f.endsWith("/")) out.add(prefix + (folder === "-" ? f.replace(/^\.\//, "") : f));
+          if (i % 2000 === 1999 && !(await pause())) return [];
+        }
+      }
+      return Object.assign([...out], { cut: cut || short });
+    } catch (e) {
+      if (!on || !String(e).includes("cannot start sh: program not found")) throw e;
+    }
+  }
   const git = await exec("git", ["ls-files", "-z", "--cached", "--others", "--exclude-standard"], { cwd, on }).catch(() => null);
   if (git?.code === 0) return [...new Set(git.stdout.split("\0").filter(Boolean))];
   const walk = () => powershell(`$root=(Get-Item -LiteralPath ${psq(cwd)}).FullName.TrimEnd('\\'); Get-ChildItem -LiteralPath $root -Recurse -Depth 6 -File -ErrorAction SilentlyContinue | Where-Object { $_.FullName -notmatch '\\\\(node_modules|\\.git|\\.venv)\\\\' } | Select-Object -First 20000 | ForEach-Object { $_.FullName.Substring($root.Length+1).Replace('\\','/') }`, on);
-  let r;
-  if (onWindows(on)) r = await walk();
-  else {
-    try {
-      r = await exec("sh", ["-c", "find . -maxdepth 7 \\( -name .git -o -name node_modules -o -name .venv -o -name .cache -o -name __pycache__ \\) -prune -o -type f -print 2>/dev/null | head -n 20000"], { cwd, on });
-    } catch (e) {
-      if (!on || !String(e).includes("cannot start sh: program not found")) throw e;
-      r = await walk();
-    }
-  }
+  const r = await walk();
   return ok(r, "Cannot list this folder").split(/\r?\n/).filter(Boolean).map(p => p.replace(/^\.\//, ""));
+}
+
+/** The most common extensions, counted where the files are; [] without a shell, where the list itself is counted. */
+export async function fileTypes(cwd, on, repos = []) {
+  if (onWindows(on)) return [];
+  const count = `| LC_ALL=C tr '\\000\\001' '\\n/' | LC_ALL=C sed -n -e '/^\\//d' -e 's|.*/||' -e 's/^.*[^.]\\.\\([A-Za-z0-9]\\{1,8\\}\\)$/\\1/p' | tr A-Z a-z | sort | uniq -c | sort -rn | head -n 12`;
+  const r = await exec("sh", ["-c", `${LIST} ${count}`, "types", ...repos], { cwd, on, timeout: 60000 }).catch(() => null);
+  return (r?.stdout ?? "").split("\n").map(line => line.trim().split(/\s+/)).filter(([n, ext]) => n && ext).map(([n, ext]) => [extension(`x.${ext}`), Number(n)]);
 }

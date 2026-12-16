@@ -1,12 +1,15 @@
 // The Files panel: a lazy tree of the focused pane's folder, files in tabs, rendered
 // Markdown, search, and a right-click menu. props.file draws one document as a pane.
 import { View, div, image, svg } from "gpui-kit";
-import { v_flex, h_flex, Editor, EditorState, Input, InputState, ScrollHandle, Scrollbar, TextView } from "gpui-base";
+import { v_flex, h_flex, Editor, EditorState, Input, InputState, ScrollHandle, Scrollbar, TextView, v_virtual_list } from "gpui-base";
 import { spaces, panes, focused, exec, readTextFile, watchFolder, theme, settings, window, props, run, notify, shared, setShared, checking } from "herdr";
 import { ask, Menu } from "./menu.js";
-import { cacheImage, cleanCache, download, listFiles, openOutside, reveal } from "./download.js";
+import { cacheImage, cleanCache, download, fileTypes, listFiles, openOutside, reveal } from "./download.js";
+import { goneIn, markColor, summary } from "./git.js";
+import { fileIcon } from "./icons.js";
 import { SHAPE, chip } from "./neos.js";
-import { OPEN, basename, frontMatter, isDocument, isImage, isMarkdown, isSvg, lineRange, matches, rank, resolveLink, sections, under } from "./util.js";
+import { ROW, isTop, markOf, onScreen, repoLabel, storeOf, sweep, touch } from "./repos.js";
+import { OPEN, basename, commonTypes, frontMatter, isDocument, isImage, isMarkdown, isSvg, lineRange, matches, rank, resolveLink, sections, under } from "./util.js";
 
 // The panels share data in one VM, but their host tasks belong to separate copies.
 const scans = globalThis[Symbol.for("herdr.repoStatus.v2")] ??= new Map();
@@ -68,13 +71,13 @@ async function directory(path, on) {
     // Links keep directory attributes even when dangling; check their target.
     // Other reparse points (OneDrive's folders) have no LinkType and are folders.
     // PowerShell reads curly single quotes as quotes too, so they're doubled like '.
-    const r = await exec("powershell", ["-NoProfile", "-Command", "[Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false); & { param($p) @(Get-ChildItem -LiteralPath $p -Force -ErrorAction Stop | Where-Object Name -ne '.git' | Select-Object -First 501 | ForEach-Object { @{ name=$_.Name; dir=($_.PSIsContainer -and (-not ($_.Attributes -band [IO.FileAttributes]::ReparsePoint) -or -not $_.LinkType -or ($_.Target -and [IO.Directory]::Exists(([IO.Path]::Combine([IO.Path]::GetDirectoryName($_.FullName), $_.Target[0])))))) } }) | ConvertTo-Json -Compress } '" + path.replace(/['‘’‚‛]/g, "$&$&") + "'"], { on });
+    const r = await exec("powershell", ["-NoProfile", "-Command", "[Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false); & { param($p) @(Get-ChildItem -LiteralPath $p -Force -ErrorAction Stop | Select-Object -First 502 | ForEach-Object { @{ name=$_.Name; dir=($_.PSIsContainer -and (-not ($_.Attributes -band [IO.FileAttributes]::ReparsePoint) -or -not $_.LinkType -or ($_.Target -and [IO.Directory]::Exists(([IO.Path]::Combine([IO.Path]::GetDirectoryName($_.FullName), $_.Target[0])))))) } }) | ConvertTo-Json -Compress } '" + path.replace(/['‘’‚‛]/g, "$&$&") + "'"], { on });
     if (r.code !== 0) throw new Error(r.stderr || "Cannot list this folder");
     const result = JSON.parse(r.stdout || "[]");
     return Array.isArray(result) ? result : [result];
   };
   if (!on && window()?.platform === "windows" && !settings()?.wsl) return windowsDirectory();
-  const script = 'n=0; for p in "$1"/* "$1"/.[!.]* "$1"/..?*; do [ -e "$p" ] || [ -L "$p" ] || continue; name=${p##*/}; [ "$name" = .git ] && continue; if [ -d "$p" ]; then kind=d; else kind=f; fi; printf "%s\\0%s\\0" "$kind" "$name"; n=$((n+1)); [ "$n" -gt 500 ] && break; done; test -d "$1"';
+  const script = 'n=0; for p in "$1"/* "$1"/.[!.]* "$1"/..?*; do [ -e "$p" ] || [ -L "$p" ] || continue; name=${p##*/}; if [ -d "$p" ]; then kind=d; else kind=f; fi; printf "%s\\0%s\\0" "$kind" "$name"; n=$((n+1)); [ "$n" -gt 501 ] && break; done; test -d "$1"';
   let r;
   try { r = await exec("sh", ["-c", script, "files", path], { on }); }
   catch (e) {
@@ -99,24 +102,37 @@ export default class Files extends View {
     cx.timer.every(5000, cx => this.reload(cx));
     if (p.file) { this.paneOnly = true; this.open(p.file, p.on ?? null, cx); return; }
     this.search = InputState.new({ placeholder: "Search files…" });
-    this.search.on("change", (_e, cx) => { this.query = this.search.value(); this.index(cx); cx.notify(); });
+    this.search.on("change", (_e, cx) => { this.query = this.search.value(); this.index(cx); this.lookUp(cx); cx.notify(); });
+    this.search.on("focus", (_e, cx) => this.index(cx));
+    this.search.on("submit", (_e, cx) => { const first = this.results?.paths[0]; if (first && this.searching) this.open(under(this.root, first), this.on, cx); });
+    this.types = new Set(); this.common = []; this.results = null;
     if (!checking()) {
       cx.spawn(async () => { await cleanCache().catch(() => null); });
       const saved = shared(SAVED);
       if (Array.isArray(saved?.tabs)) for (const t of saved.tabs.slice(0, 30)) if (typeof t?.path === "string") this.tabs.push(this.tab(t.path, t.on ?? null, t.code === true));
     }
     this.saved = new Map();
-    this.entries = new Map(); this.folders = new Set(); this.pending = new Set(); this.marks = {};
+    this.entries = new Map(); this.folders = new Set(); this.pending = new Set(); this.marks = {}; this.git = summary([], new Map());
     this.refresh(cx);
     cx.timer.every(500, cx => this.refreshIfDue(cx));
   }
 
-  refreshIfDue(cx) {
+  // drawing: called from render, where Herdr refuses cx.notify(); that draw already shows the news.
+  refreshIfDue(cx, drawing = false) {
     const active = window()?.active !== false, context = this.context;
     const refocused = active && this.windowActive === false;
     this.windowActive = active;
     if (!context) return;
     if (refocused && (context.dirtyAt || !context.watch)) context.catchUp = true;
+    if (active && context.store && onScreen("files")) {
+      sweep(context.store, "files", this.folders, cx, () => this.context === context);
+      if (context.version !== context.store.version) {
+        context.version = context.store.version;
+        this.git = summary(context.top, context.store.repos);
+        if (!drawing) cx.notify();
+      }
+    }
+    this.countTypes(cx);
     if (!active || this.loading) return;
     const now = Date.now();
     if (context.catchUp || (context.dirtyAt && now >= context.watchAt) || now >= context.pollAt) this.refresh(cx);
@@ -134,6 +150,7 @@ export default class Files extends View {
           const paths = await watch.pending;
           if (paths.length && context.watch === watch && this.current(context)) {
             context.dirtyAt = Date.now() + 1;
+            touch(context.store, paths);
             this.refreshIfDue(cx);
           }
         }
@@ -149,8 +166,9 @@ export default class Files extends View {
 
   async loadFolder(path, context) {
     const { on, cwd: root } = context;
-    const entries = await directory(path ? under(root, path) : root, on);
+    const listed = await directory(path ? under(root, path) : root, on), entries = listed.filter(e => e.name !== ".git");
     if (!this.current(context) || (path && !this.folders.has(path))) return;
+    if (path && entries.length < listed.length && !context.store.repos.has(path)) context.store.repos.set(path, {});
     const used = [...this.entries.entries()].filter(([p]) => p !== path).reduce((n, [, e]) => n + e.length, 0);
     this.entries.set(path, entries.slice(0, Math.max(0, Math.min(PER_FOLDER, TOTAL - used))).sort((a, b) => Number(b.dir) - Number(a.dir) || a.name.localeCompare(b.name)));
     if (entries.length > PER_FOLDER || used + entries.length > TOTAL) this.limited = true;
@@ -172,10 +190,12 @@ export default class Files extends View {
         this.context.watch?.pending?.cancel();
       }
       const saved = this.saved.get(next);
-      this.context = { key: next, cwd, on, dirtyAt: 0, space: focused()?.space }; this.root = cwd; this.on = on; this.entries = new Map(); this.folders = new Set(saved?.folders);
+      this.context = { key: next, cwd, on, dirtyAt: 0, space: focused()?.space, top: [], store: cwd ? storeOf(cwd, on) : null }; this.root = cwd; this.on = on; this.entries = new Map(); this.folders = new Set(saved?.folders);
       this.pending = new Set(); this.marks = {}; this.files = null; this.error = null; this.limited = false;
+      this.git = summary([], this.context.store?.repos ?? new Map());
       this.loading = false;
-      if (this.query || this.onlyMd) this.index(cx);
+      this.results = null; this.common = [];
+      if (this.searching) this.index(cx);
     }
     const context = this.context;
     const now = Date.now();
@@ -205,12 +225,12 @@ export default class Files extends View {
           if (!this.current(context)) return;
           await this.loadFolder(path, context);
         }
-        const top = await exec("git", ["rev-parse", "--show-toplevel"], { cwd, on }).catch(() => null);
+        const top = await exec("git", ["rev-parse", "--show-toplevel", "--show-prefix"], { cwd, on }).catch(() => null);
         if (!this.current(context)) return;
-        const marks = {};
+        const marks = {}, inside = [];
         let covered = dirtyAtListing;
         if (top?.code === 0) {
-          const root = top.stdout.trim();
+          const [root, prefix = ""] = top.stdout.split(/\r?\n/);
           const scan = await repoStatus(root, on, request, cx, () => this.context === context);
           if (!scan || !this.current(context)) return;
           const { status, started, pollAt, watchAt } = scan;
@@ -220,8 +240,9 @@ export default class Files extends View {
           covered = Math.min(dirtyAtListing, started);
           if (request.urgent && request.after > started) context.catchUp = true;
           if (status?.code === 0) for (const entry of status.stdout.split("\0").filter(Boolean).slice(0, TOTAL)) {
-            const xy = entry.slice(0, 2);
-            marks[under(root, entry.slice(3))] = xy === "??" || xy.includes("A") ? "A" : xy.includes("U") ? "U" : xy.includes("D") ? "D" : "M";
+            const path = entry.slice(3).replace(/\/$/, ""), mark = markOf(entry.slice(0, 2));
+            marks[under(root, path)] = mark;
+            if (path.startsWith(prefix)) inside.push([path.slice(prefix.length), mark]);
           }
         } else {
           context.watchAt = Date.now();
@@ -229,6 +250,7 @@ export default class Files extends View {
         if (!this.current(context)) return;
         if (context.dirtyAt <= covered) context.dirtyAt = 0;
         this.marks = marks; this.error = null;
+        context.top = inside; this.git = summary(inside, context.store.repos);
       } catch (e) { if (this.current(context)) this.error = String(e); }
       finally {
         if (this.context === context) this.loading = false;
@@ -272,6 +294,7 @@ export default class Files extends View {
     if (!request || this.took === request.at) return;
     this.took = request.at;
     cx.spawn(async cx => {
+      await cx.sleep(1); // Past this draw.
       setShared(OPEN, null);
       if (Date.now() - request.at < 30000) this.open(request.path, request.on ?? null, cx, request.line);
     });
@@ -440,10 +463,45 @@ export default class Files extends View {
     context.indexing = true;
     cx.spawn(async cx => {
       try {
-        const files = await listFiles(context.cwd, context.on);
-        if (this.context === context) { this.files = files; this.filesAt = Date.now(); this.filesError = null; }
+        const pause = async () => { await cx.sleep(1); return this.context === context; };
+        const files = await listFiles(context.cwd, context.on, this.insideRepos(context), pause);
+        if (this.context !== context) return;
+        this.files = files; this.filesAt = Date.now(); this.filesError = null;
+        this.lookUp(cx);
+        this.common = await commonTypes(files, pause);
       } catch (e) { if (this.context === context) { this.files = []; this.filesAt = 0; this.filesError = String(e); } }
       finally { context.indexing = false; cx.notify(); }
+    });
+  }
+
+  // Fills the type pills once per visit to a folder, after its repositories are known.
+  countTypes(cx) {
+    const context = this.context, { store } = context;
+    if (context.counted || this.doc || this.common.length || !store?.found || (store.task && !store.task.is_done()) || window()?.active === false || !onScreen("files")) return;
+    context.counted = true;
+    cx.spawn(async cx => {
+      const found = await fileTypes(context.cwd, context.on, this.insideRepos(context));
+      if (this.context !== context || this.common.length || !found.length) return;
+      this.common = found;
+      cx.notify();
+    });
+  }
+
+  insideRepos(context) { return [...context.store?.repos ?? []].filter(([rel, repo]) => repo.info && !isTop(rel)).map(([rel]) => rel); }
+
+  get searching() { return Boolean(this.query.trim()) || this.types.size > 0; }
+
+  // Finds the results in a task, a slice at a time, so no draw waits for a long list.
+  lookUp(cx) {
+    const run = this.looking = (this.looking ?? 0) + 1, files = this.files;
+    if (!files || !this.searching) { this.results = null; return; }
+    cx.spawn(async cx => {
+      await cx.sleep(30); // Joins the letters typed together.
+      if (this.looking !== run) return;
+      const found = await rank(files, this.query, this.types, path => this.git.files.get(path) !== "D", async () => { await cx.sleep(1); return this.looking === run; });
+      if (!found || this.looking !== run) return;
+      this.results = found;
+      cx.notify();
     });
   }
 
@@ -489,24 +547,65 @@ export default class Files extends View {
 
   say(text, cx, file = null) { this.status = text && { text, file, until: Date.now() + (file ? 20000 : 4000) }; cx.notify(); }
 
-  rows(prefix, depth, out, t) {
+  // The tree as plain rows; only the ones on screen become elements.
+  rows(prefix, depth, out) {
     if (out.length >= TOTAL || depth > 40) return out;
-    for (const entry of this.entries.get(prefix) ?? []) {
+    const entries = this.entries.get(prefix) ?? [], start = prefix ? `${prefix}/` : "";
+    for (const entry of entries) {
       if (out.length >= TOTAL) break;
-      const path = prefix ? `${prefix}/${entry.name}` : entry.name, open = this.folders.has(path), mark = this.marks[under(this.root, path)];
-      out.push(h_flex().id(`file-${path}`).h(28).flex_none().pl(8 + depth * 18).pr(8).gap(7).items_center().rounded(SHAPE.md).cursor_pointer().hover(s => s.bg(t.hover))
-        .on_click((_e, cx) => entry.dir ? this.toggle(path, cx) : this.open(under(this.root, path), this.on, cx))
-        .on_mouse_down("right", (_e, cx) => { cx.stop_propagation(); this.popup(under(this.root, path), this.on, entry.dir, cx); })
-        .child(entry.dir ? svg(`mods/files/chevron-${open ? "down" : "right"}.svg`).size(12).flex_none().text_color(t.dim) : div().w(12).flex_none())
-        .child(svg(`mods/files/${entry.dir ? "folder" : "file"}.svg`).size(14).flex_none().text_color(t.muted))
-        .child(div().flex_1().min_w(0).truncate().child(entry.name))
-        .when(Boolean(mark), el => el.child(div().text_size(11).text_color(mark === "A" ? t.ansi2 : mark === "D" || mark === "U" ? t.ansi1 : t.blocked).child(mark))));
-      if (entry.dir && open) this.rows(path, depth + 1, out, t);
+      const path = start + entry.name;
+      out.push({ key: `file-${path}`, path, name: entry.name, dir: entry.dir, depth });
+      if (entry.dir && this.folders.has(path)) this.rows(path, depth + 1, out);
+    }
+    if (this.git.gone.length && this.entries.has(prefix)) for (const { name, count } of goneIn(this.git.gone, prefix, new Set(entries.map(e => e.name)))) {
+      if (out.length >= TOTAL) break;
+      out.push({ key: `gone-${start}${name}`, path: start + name, name, gone: true, count, depth });
     }
     return out;
   }
 
   // ---- drawing ----
+
+  // Shows a changed file's diff in the Changes panel (neos-knight). path: relative to the folder, or null.
+  showChange(path) {
+    if (path) setShared("neos-knight.open", { path, cwd: this.root, on: this.on ?? null, at: Date.now() });
+    run("layout.select", { stack: "panel-body", child: "changes" });
+  }
+
+  treeRow({ path, name, dir, gone, count, depth }, t) {
+    const row = h_flex().w_full().h(ROW).flex_none().pl(8 + depth * 18).pr(8).gap(7).items_center().rounded(SHAPE.md);
+    if (gone) return row.text_color(t.ansi1).when(!count, el => el.cursor_pointer().hover(s => s.bg(t.hover)))
+      .child(div().w(12).flex_none())
+      .child(count ? svg("mods/files/folder.svg").size(14).flex_none().text_color(t.muted) : fileIcon(name, t))
+      .child(div().flex_1().min_w(0).truncate().line_through().child(name))
+      .when(count > 1, el => el.child(div().flex_none().text_size(11).text_color(t.dim).child(`${count} files`)))
+      .child(this.letter("D", t));
+    const mark = (dir ? this.git.folders.get(path) : null) ?? this.git.files.get(path), repo = dir ? this.context?.store?.repos.get(path)?.info : null;
+    return row.cursor_pointer().hover(s => s.bg(t.hover))
+      .child(dir ? svg(`mods/files/chevron-${this.folders.has(path) ? "down" : "right"}.svg`).size(12).flex_none().text_color(t.dim) : div().w(12).flex_none())
+      .child(dir ? svg("mods/files/folder.svg").size(14).flex_none().text_color(t.muted) : fileIcon(name, t))
+      .child(div().flex_1().min_w(0).truncate().when(Boolean(mark), el => el.text_color(markColor(mark, t))).child(name))
+      .when(Boolean(repo), el => el.child(repoLabel(repo, t)))
+      .when(Boolean(mark && !repo), el => el.child(dir ? div().size(6).flex_none().rounded_full().bg(markColor(mark, t)) : this.letter(mark, t)));
+  }
+
+  foundRow({ path }, t) {
+    const mark = this.git.files.get(path), at = path.lastIndexOf("/");
+    return h_flex().w_full().h(ROW).flex_none().px(8).gap(7).items_center().rounded(SHAPE.md).cursor_pointer().hover(s => s.bg(t.hover))
+      .child(fileIcon(path, t))
+      .child(div().flex_none().max_w("70%").truncate().when(Boolean(mark), el => el.text_color(markColor(mark, t))).child(basename(path)))
+      .child(div().flex_1().min_w(0).truncate().text_size(11.5).text_color(t.dim).child(at > 0 ? path.slice(0, at) : ""))
+      .when(Boolean(mark), el => el.child(this.letter(mark, t)));
+  }
+
+  pickRow(row, cx) {
+    if (!row) return;
+    if (row.gone) { if (!row.count) this.showChange(row.path); }
+    else if (row.dir) this.toggle(row.path, cx);
+    else this.open(under(this.root, row.path), this.on, cx);
+  }
+
+  letter(mark, t) { return div().flex_none().text_size(11).text_color(markColor(mark, t)).child(mark); }
 
   button(id, icon, on, action, t) {
     return div().id(id).flex_none().p(6).rounded_full().cursor_pointer().when(on, el => el.bg(t.selected)).hover(s => s.bg(t.hover))
@@ -515,13 +614,13 @@ export default class Files extends View {
   }
 
   strip(t) {
-    const tab = (id, label, on, select) => h_flex().id(id).h(26).flex_none().max_w(190).px(11).gap(6).items_center().rounded_full().cursor_pointer()
+    const tab = (id, label, on, select, icon = null) => h_flex().id(id).h(26).flex_none().max_w(190).px(11).gap(6).items_center().rounded_full().cursor_pointer()
       .text_color(on ? t.foreground : t.muted).when(on, el => el.bg(t.selected)).when(!on, el => el.hover(s => s.bg(t.hover)))
-      .on_click((_e, cx) => select(cx)).child(div().min_w(0).truncate().child(label));
+      .on_click((_e, cx) => select(cx)).when(icon !== null, el => el.child(icon)).child(div().min_w(0).truncate().child(label));
     const name = x => this.tabs.some(o => o !== x && basename(o.path) === basename(x.path)) ? x.path.split(/[\\/]/).slice(-2).join("/") : basename(x.path);
     return h_flex().id("files-strip").h(42).flex_none().pt(1).px(8).gap(3).items_center().overflow_x_scroll().border_b(1).border_color(t.border).text_size(12.5)
       .when(!this.paneOnly, el => el.child(tab("files-tree", "Files", this.at < 0, cx => this.select(-1, cx))))
-      .children(this.tabs.map((x, i) => tab(`files-tab-${x.id}`, name(x), this.at === i, cx => this.select(i, cx))
+      .children(this.tabs.map((x, i) => tab(`files-tab-${x.id}`, name(x), this.at === i, cx => this.select(i, cx), fileIcon(x.path, t))
         .on_mouse_down("middle", (_e, cx) => this.closeTab(x, cx))
         .on_mouse_down("right", (_e, cx) => { cx.stop_propagation(); this.popup(x.path, x.on, false, cx); })
         .child(div().id(`files-close-${x.id}`).flex_none().rounded_full().p(3).hover(s => s.bg(t.border))
@@ -537,37 +636,42 @@ export default class Files extends View {
   }
 
   tree(t) {
-    const searching = Boolean(this.query.trim()) || this.onlyMd;
-    const note = text => div().p(8).text_size(12).text_color(t.dim).child(text);
-    let body;
+    const searching = this.searching, notes = [];
+    const rows = searching ? (this.results?.paths ?? []).map(path => ({ key: `file-${path}`, path })) : this.rows("", 0, []);
     if (searching) {
-      const { paths, more } = rank(this.files ?? [], this.query, this.onlyMd);
-      body = paths.map(path => h_flex().id(`files-hit-${path}`).h(28).flex_none().px(8).gap(7).items_center().rounded(SHAPE.md).cursor_pointer().hover(s => s.bg(t.hover))
-        .on_click((_e, cx) => this.open(under(this.root, path), this.on, cx))
-        .on_mouse_down("right", (_e, cx) => { cx.stop_propagation(); this.popup(under(this.root, path), this.on, false, cx); })
-        .child(svg("mods/files/file.svg").size(14).flex_none().text_color(t.muted))
-        .child(div().flex_none().max_w("70%").truncate().child(basename(path)))
-        .child(div().flex_1().min_w(0).truncate().text_size(11.5).text_color(t.dim).child(path.includes("/") ? path.slice(0, path.lastIndexOf("/")) : "")));
-      if (!this.files) body.push(note("Searching…"));
-      else if (this.filesError) body.push(note(this.filesError));
-      else if (!paths.length) body.push(note("No matches"));
-      if (more) body.push(note("More files match: narrow the search"));
+      if (this.filesError) notes.push(this.filesError);
+      else if (!this.files || !this.results) notes.push("Searching…");
+      else if (!rows.length) notes.push("No matches");
+      if (this.files?.cut) notes.push("Too many files to search them all: open a smaller folder for the rest");
+      if (this.results?.more) notes.push(`Showing the first ${rows.length} files: narrow the search`);
     } else {
-      body = this.rows("", 0, [], t);
-      if (this.error || !this.entries.get("")?.length) body.push(note(this.error || (this.loading ? "Loading files…" : this.root ? "No files" : "No folder")));
-      if (this.limited) body.push(note("File list limited to 500 entries per folder and 5,000 total"));
+      if (this.error || !this.entries.get("")?.length) notes.push(this.error || (this.loading ? "Loading files…" : this.root ? "No files" : "No folder"));
+      if (this.limited) notes.push("File list limited to 500 entries per folder and 5,000 total");
     }
+    const id = searching ? "files-results" : "files-tree-list", at = key => rows.find(r => r.key === key);
+    const types = [...new Set(["md", ...this.types, ...this.common.map(([ext]) => ext)])];
     return v_flex().flex_1().min_h(0)
-      .child(h_flex().flex_none().px(8).pt(8).gap(6).items_center().child(this.field(this.search, t))
-        .child(div().id("files-md").flex_none().px(10).py(5).rounded_full().text_size(11.5).cursor_pointer().text_color(this.onlyMd ? t.foreground : t.muted)
-          .when(this.onlyMd === true, el => el.bg(t.selected)).hover(s => s.bg(t.hover))
-          .on_click((_e, cx) => { this.onlyMd = !this.onlyMd; if (this.onlyMd) this.index(cx); cx.notify(); }).child(".md")))
+      .child(h_flex().flex_none().px(8).pt(8).child(this.field(this.search, t)))
+      .child(h_flex().id("files-types").flex_none().px(8).pt(6).gap(2).overflow_x_scroll().children(types.map(ext => {
+        const on = this.types.has(ext);
+        return div().id(`files-type-${ext}`).flex_none().px(9).py(3).rounded_full().text_size(11.5).cursor_pointer().text_color(on ? t.foreground : t.muted)
+          .when(on, el => el.bg(t.selected)).hover(s => s.bg(t.hover))
+          .on_click((_e, cx) => { if (!this.types.delete(ext)) this.types.add(ext); this.index(cx); this.lookUp(cx); cx.notify(); }).child(`.${ext}`);
+      })))
       .child(div().flex_none().px(14).pt(7).text_size(11.5).text_color(t.dim).truncate().child(`${this.on ? this.on + " · " : ""}${this.root ?? ""}`))
-      .child(v_flex().id(searching ? "files-results" : "files-tree-list").flex_1().min_h(0).overflow_y_scrollbar().p(6).children(body));
+      .children(notes.map(text => div().flex_none().px(14).pt(8).text_size(12).text_color(t.dim).child(text)))
+      .child(div().flex_1().min_h(0).relative().when(rows.length > 0, el => el
+        .child(div().size_full().p(6).child(v_virtual_list(id, rows.length, ROW, i => rows[i].key,
+          range => rows.slice(range.start, range.end).map(row => searching ? this.foundRow(row, t) : this.treeRow(row, t))).size_full()
+          .on_item_click((key, cx) => this.pickRow(at(key), cx))
+          .on_item_secondary_click((key, _e, cx) => { const row = at(key); if (row && !row.gone) this.popup(under(this.root, row.path), this.on, row.dir === true, cx); })))
+        .child(Scrollbar.vertical(id).viewport_from_layout().absolute().inset_0())));
   }
 
   document(tab, t) {
     const md = isMarkdown(tab.path), hits = this.hits(), font = settings(), zoom = this.zoom(tab);
+    const inTree = !this.paneOnly && tab.on === this.on && this.root, base = this.root ? under(this.root, "") : "";
+    const rel = inTree && tab.path.startsWith(base) ? tab.path.slice(base.length) : null, changed = Boolean(inTree && (this.marks[tab.path] || this.git.files.has(rel)));
     const pill = (id, label, action) => div().id(id).flex_none().px(11).py(5).rounded_full().border_1().border_color(t.border).text_size(12).cursor_pointer()
       .text_color(t.foreground).hover(s => s.bg(t.hover)).on_click((_e, cx) => cx.spawn(cx => this.act(action, tab.path, tab.on, cx))).child(label);
     let body;
@@ -610,8 +714,8 @@ export default class Files extends View {
     return v_flex().flex_1().min_h(0)
       .child(h_flex().id("files-bar").on_scroll_wheel(wheel).flex_none().h(34).px(8).gap(3).items_center()
         .child(div().flex_1().min_w(0).truncate().px(6).text_size(11.5).text_color(t.dim).child(`${tab.on ? tab.on + " · " : ""}${tab.path}`))
-        .when(Boolean(!this.paneOnly && tab.on === this.on && this.marks[tab.path]), el => el.child(chip(18).id("files-changes").cursor_pointer()
-          .text_size(11).text_color(t.blocked).hover(s => s.bg(t.hover)).on_click(() => run("layout.select", { stack: "panel-body", child: "changes" })).child("Changes →")))
+        .when(changed, el => el.child(chip(18).id("files-changes").cursor_pointer()
+          .text_size(11).text_color(t.blocked).hover(s => s.bg(t.hover)).on_click(() => this.showChange(rel)).child("Changes →")))
         .when(md || isSvg(tab.path), el => el.child(div().id("files-mode").flex_none().px(9).py(4).rounded_full().text_size(11.5).cursor_pointer().text_color(t.muted).hover(s => s.bg(t.hover))
           .on_click((_e, cx) => { tab.code = !tab.code; tab.error = null; if (tab.code) this.edit(tab); if (!md) this.load(tab, cx); this.hit = 0; this.save(); cx.notify(); }).child(tab.code ? "Preview" : "Source")))
         .when(tab.text !== null || Boolean(tab.image), el => el
@@ -638,12 +742,12 @@ export default class Files extends View {
       const request = shared(TO_PANE);
       if (request && request.to === props()?.token && this.took !== request.at) {
         this.took = request.at;
-        if (Date.now() - request.at < 30000) cx.spawn(async cx => { this.open(request.path, request.on ?? null, cx); });
+        if (Date.now() - request.at < 30000) cx.spawn(async cx => { await cx.sleep(1); this.open(request.path, request.on ?? null, cx); });
       }
     } else {
       this.take(shared(OPEN), cx);
       if (!this.readingPane() && key() !== this.context?.key) this.refresh(cx);
-      else this.refreshIfDue(cx);
+      else this.refreshIfDue(cx, true);
     }
     const t = theme(), bare = this.paneOnly || props()?.bare === true, tab = this.doc;
     const status = this.status && this.status.until > Date.now() ? this.status : null;
