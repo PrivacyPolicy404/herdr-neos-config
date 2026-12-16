@@ -1,6 +1,6 @@
-// Copies one file, from any machine, byte for byte into this computer's Downloads folder.
-import { exec, home, settings, window, writeTextFile } from "herdr";
-import { basename, psq, under } from "./util.js";
+// Copies a file from any machine to this computer, byte for byte, and lists a project's files.
+import { appHome, exec, home, settings, window, writeTextFile } from "herdr";
+import { basename, hash, isDocument, psq } from "./util.js";
 
 const CHUNK = 720000; // Base64 of it fits writeTextFile's 1 MiB.
 const MAX = 100 * 1024 * 1024;
@@ -10,7 +10,7 @@ const ok = (r, what) => { if (r.code !== 0) throw new Error(r.stderr.trim().spli
 const powershell = (script, on) => exec("powershell", ["-NoProfile", "-NonInteractive", "-Command", "$ErrorActionPreference='Stop'; [Console]::OutputEncoding=[System.Text.UTF8Encoding]::new($false); " + script], { on, timeout: 120000 });
 
 async function reader(path, on) {
-  try {
+  if (!onWindows(on)) try {
     const size = Number(ok(await exec("sh", ["-c", 'wc -c < "$1"', "size", path], { on }), "Cannot read this file"));
     return { size, read: async at => ok(await exec("sh", ["-c", 'tail -c +"$2" "$1" | head -c "$3" | base64', "read", path, String(at + 1), String(CHUNK)], { on, timeout: 120000 }), "Reading the file failed") };
   } catch (e) {
@@ -23,7 +23,10 @@ async function reader(path, on) {
 // Windows file names can't hold these; a Linux name may.
 const safeName = name => name.replace(/[<>:"/\\|?*\x00-\x1f]/g, "_").replace(/[. ]+$/, "_");
 
-export async function download(path, on, progress) {
+const onWindows = on => !on && window()?.platform === "windows" && !settings()?.wsl;
+
+// Copies a file to `target`, or to a free name in Downloads without one. Resolves with its path.
+async function copy(path, on, target, progress) {
   if (settings()?.wsl && !on) throw new Error("Downloads from WSL are not supported");
   const windows = window()?.platform === "windows";
   const { size, read } = await reader(path, on);
@@ -41,25 +44,64 @@ export async function download(path, on, progress) {
     }
     const name = basename(path);
     if (windows) {
-      return ok(await powershell(`$dir=(New-Object -ComObject Shell.Application).NameSpace('shell:Downloads').Self.Path; $name=${psq(safeName(name))}; `
-        + `$base=[IO.Path]::GetFileNameWithoutExtension($name); $ext=[IO.Path]::GetExtension($name); $n=0; `
-        + `do { $to=Join-Path $dir $(if($n){$base+' ('+$n+')'+$ext}else{$name}); $n++ } while(Test-Path -LiteralPath $to); `
-        + `$out=[IO.File]::Open($to,'CreateNew'); try { for($i=0;$i -lt ${parts.length};$i++){ $b=[Convert]::FromBase64String([IO.File]::ReadAllText((Join-Path ${psq(temp)} ($i.ToString()+'.b64')))); $out.Write($b,0,$b.Length) } } finally { $out.Dispose() }; `
+      const place = target
+        ? `$to=${psq(target)}; [void][IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($to)); `
+        : `$dir=(New-Object -ComObject Shell.Application).NameSpace('shell:Downloads').Self.Path; $name=${psq(safeName(name))}; `
+          + `$base=[IO.Path]::GetFileNameWithoutExtension($name); $ext=[IO.Path]::GetExtension($name); $n=0; `
+          + `do { $to=Join-Path $dir $(if($n){$base+' ('+$n+')'+$ext}else{$name}); $n++ } while(Test-Path -LiteralPath $to); `;
+      return ok(await powershell(place
+        + `$out=[IO.File]::Open($to,'${target ? "Create" : "CreateNew"}'); try { for($i=0;$i -lt ${parts.length};$i++){ $b=[Convert]::FromBase64String([IO.File]::ReadAllText((Join-Path ${psq(temp)} ($i.ToString()+'.b64')))); $out.Write($b,0,$b.Length) } } finally { $out.Dispose() }; `
         + `if((Get-Item -LiteralPath $to).Length -ne ${size}){ Remove-Item -LiteralPath $to; throw 'The copy is incomplete; try again' }; [Console]::Write($to)`), "Cannot save the file");
     }
     return ok(await exec("sh", ["-c", `set -e
-dir=$(xdg-user-dir DOWNLOAD 2>/dev/null || true); [ -n "$dir" ] && [ "$dir" != "$HOME" ] || dir=$HOME/Downloads
-mkdir -p "$dir"; name=$1; stem=\${name%.*}; ext=.\${name##*.}
-case $name in ?*.*) ;; *) stem=$name; ext= ;; esac
-to=$dir/$name; n=0; while [ -e "$to" ]; do n=$((n+1)); to="$dir/$stem ($n)$ext"; done
+if [ -n "$5" ]; then to=$5; mkdir -p "$(dirname "$to")"; else
+  dir=$(xdg-user-dir DOWNLOAD 2>/dev/null || true); [ -n "$dir" ] && [ "$dir" != "$HOME" ] || dir=$HOME/Downloads
+  mkdir -p "$dir"; name=$1; stem=\${name%.*}; ext=.\${name##*.}
+  case $name in ?*.*) ;; *) stem=$name; ext= ;; esac
+  to=$dir/$name; n=0; while [ -e "$to" ]; do n=$((n+1)); to="$dir/$stem ($n)$ext"; done
+fi
 i=0; : > "$to"; while [ "$i" -lt "$3" ]; do { base64 -d < "$2/$i.b64" 2>/dev/null || base64 -D < "$2/$i.b64"; } >> "$to"; i=$((i+1)); done
 [ "$(wc -c < "$to")" -eq "$4" ] || { rm -f "$to"; echo 'The copy is incomplete; try again' >&2; exit 1; }
-printf %s "$to"`, "save", name, temp, String(parts.length), String(size)], { timeout: 120000 }), "Cannot save the file");
+printf %s "$to"`, "save", name, temp, String(parts.length), String(size), target ?? ""], { timeout: 120000 }), "Cannot save the file");
   } finally {
     if (parts.length) {
       await (windows ? powershell(`Remove-Item -LiteralPath ${psq(temp)} -Recurse -Force`) : exec("rm", ["-rf", "--", temp])).catch(() => null);
     }
   }
+}
+
+export const download = (path, on, progress) => copy(path, on, null, progress);
+
+const CACHE = "data/neos-alius";
+const IMAGE = 16 * 1024 * 1024; // The most Herdr draws.
+
+/** A copy of an image where image() can read it, named after its content's date and size. */
+export async function cacheImage(path, on, known) {
+  const r = onWindows(on)
+    ? await powershell(`$f=Get-Item -LiteralPath ${psq(path)} -Force; [Console]::Write($f.Length.ToString()+' '+$f.LastWriteTimeUtc.Ticks)`)
+    : await exec("sh", ["-c", '[ -f "$1" ] || { echo "This file is no longer available" >&2; exit 1; }; printf "%s %s" "$(($(wc -c < "$1")))" "$(stat -c %Y "$1" 2>/dev/null || stat -f %m "$1")"', "stat", path], { on });
+  const stat = ok(r, "Cannot read this file").trim();
+  if (Number(stat.split(" ")[0]) > IMAGE) throw new Error("This image is over 16 MB");
+  const asset = `${CACHE}/${hash(`${on ?? ""}:${path}:${stat}`)}.${path.split(".").pop().toLowerCase()}`;
+  if (asset !== known) await copy(path, on, `${appHome()}/${asset}`);
+  return asset;
+}
+
+/** Drops cached images that are over a week old. */
+export function cleanCache() {
+  const dir = `${appHome()}/${CACHE}`;
+  return window()?.platform === "windows" && !settings()?.wsl
+    ? powershell(`if(Test-Path -LiteralPath ${psq(dir)}){ Get-ChildItem -LiteralPath ${psq(dir)} -File | Where-Object LastWriteTime -lt (Get-Date).AddDays(-7) | Remove-Item -Force }`)
+    : exec("sh", ["-c", '[ ! -d "$1" ] || find "$1" -type f -mtime +7 -exec rm -f {} +', "clean", dir]);
+}
+
+/** Opens a file in the system's app for it; one from another machine is downloaded first. */
+export async function openOutside(path, on, progress) {
+  if (!isDocument(path)) throw new Error("This type of file is only downloaded, never started");
+  const file = on ? await download(path, on, progress) : path, platform = window()?.platform;
+  if (platform === "windows") await exec("rundll32.exe", ["url.dll,FileProtocolHandler", file]);
+  else await exec(platform === "macos" ? "open" : "xdg-open", [file]);
+  return on ? file : null;
 }
 
 /** Shows a downloaded file in the system's file manager. */
@@ -76,7 +118,7 @@ export async function listFiles(cwd, on) {
   if (git?.code === 0) return [...new Set(git.stdout.split("\0").filter(Boolean))];
   const walk = () => powershell(`$root=(Get-Item -LiteralPath ${psq(cwd)}).FullName.TrimEnd('\\'); Get-ChildItem -LiteralPath $root -Recurse -Depth 6 -File -ErrorAction SilentlyContinue | Where-Object { $_.FullName -notmatch '\\\\(node_modules|\\.git|\\.venv)\\\\' } | Select-Object -First 20000 | ForEach-Object { $_.FullName.Substring($root.Length+1).Replace('\\','/') }`, on);
   let r;
-  if (!on && window()?.platform === "windows" && !settings()?.wsl) r = await walk();
+  if (onWindows(on)) r = await walk();
   else {
     try {
       r = await exec("sh", ["-c", "find . -maxdepth 7 \\( -name .git -o -name node_modules -o -name .venv -o -name .cache -o -name __pycache__ \\) -prune -o -type f -print 2>/dev/null | head -n 20000"], { cwd, on });

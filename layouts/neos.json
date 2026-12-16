@@ -5,6 +5,7 @@
     "version": "0.1.12"
   },
   "toast": "grand-mole",
+  "link_handlers": ["neos-alius"],
   "type": "row",
   "children": [
     {

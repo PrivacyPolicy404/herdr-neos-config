@@ -69,3 +69,39 @@ export function rank(paths, query, onlyMarkdown, limit = 300) {
   hits.sort((a, b) => a.score - b.score || a.path.length - b.path.length || a.path.localeCompare(b.path));
   return { paths: hits.slice(0, limit).map(h => h.path), more: hits.length > limit };
 }
+
+/** The shared key a clicked link is handed over in. */
+export const OPEN = "neos-alius.open";
+export const isSvg = path => /\.svg$/i.test(path);
+export const isImage = path => /\.(png|jpe?g|gif|webp|bmp|tiff?|ico|svg)$/i.test(path);
+// Types that only show content. Anything else could run, so it is never started from here.
+export const isDocument = path => isImage(path) || /\.(pdf|docx?|xlsx?|pptx?|od[tsp]|csv|txt|md|html?|mp4|mov|mkv|webm|mp3|wav|flac|ogg|m4a)$/i.test(path);
+
+/** The spellings of a clicked path to look up: as written, then without its line suffix. */
+export function linkPaths(raw) {
+  const uri = raw.match(/^file:\/\/[^/]*(\/.*)$/i);
+  if (uri) { try { raw = decodeURIComponent(uri[1]); } catch { raw = uri[1]; } }
+  const bare = raw.replace(/(:\d+(?:[:-]\d+)*|#L\d+(?:-L?\d+)?):?$/i, "");
+  return bare && bare !== raw ? [raw, bare] : [raw];
+}
+
+/** The offset range of a 1-based line. */
+export function lineRange(text, line) {
+  let start = 0;
+  for (let n = 1; n < line; n++) {
+    const next = text.indexOf("\n", start);
+    if (next < 0) break;
+    start = next + 1;
+  }
+  const end = text.indexOf("\n", start);
+  return { start, end: end < 0 ? text.length : end };
+}
+
+export function hash(text) {
+  let a = 0x811c9dc5, b = 0x1b873593;
+  for (let i = 0; i < text.length; i++) {
+    a = Math.imul(a ^ text.charCodeAt(i), 0x01000193);
+    b = Math.imul(b ^ text.charCodeAt(i), 0x5bd1e995);
+  }
+  return (a >>> 0).toString(16).padStart(8, "0") + (b >>> 0).toString(16).padStart(8, "0");
+}

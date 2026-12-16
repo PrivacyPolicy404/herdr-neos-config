@@ -1,12 +1,12 @@
 // The Files panel: a lazy tree of the focused pane's folder, files in tabs, rendered
 // Markdown, search, and a right-click menu. props.file draws one document as a pane.
-import { View, div, svg } from "gpui-kit";
+import { View, div, image, svg } from "gpui-kit";
 import { v_flex, h_flex, Editor, EditorState, Input, InputState, ScrollHandle, TextView } from "gpui-base";
 import { spaces, panes, focused, exec, readTextFile, watchFolder, theme, settings, window, props, run, notify, shared, setShared, checking } from "herdr";
 import { ask, Menu } from "./menu.js";
-import { download, listFiles, reveal } from "./download.js";
+import { cacheImage, cleanCache, download, listFiles, openOutside, reveal } from "./download.js";
 import { SHAPE, chip } from "./neos.js";
-import { basename, frontMatter, isMarkdown, matches, rank, resolveLink, sections, under } from "./util.js";
+import { OPEN, basename, frontMatter, isDocument, isImage, isMarkdown, isSvg, lineRange, matches, rank, resolveLink, sections, under } from "./util.js";
 
 // The panels share data in one VM, but their host tasks belong to separate copies.
 const scans = globalThis[Symbol.for("herdr.repoStatus.v2")] ??= new Map();
@@ -101,6 +101,7 @@ export default class Files extends View {
     this.search = InputState.new({ placeholder: "Search files…" });
     this.search.on("change", (_e, cx) => { this.query = this.search.value(); this.index(cx); cx.notify(); });
     if (!checking()) {
+      cx.spawn(async () => { await cleanCache().catch(() => null); });
       const saved = shared(SAVED);
       if (Array.isArray(saved?.tabs)) for (const t of saved.tabs.slice(0, 30)) if (typeof t?.path === "string") this.tabs.push(this.tab(t.path, t.on ?? null, t.code === true));
     }
@@ -266,9 +267,27 @@ export default class Files extends View {
     if (!this.paneOnly && !checking()) setShared(SAVED, { tabs: this.tabs.map(({ path, on, code }) => ({ path, on, code })) });
   }
 
-  open(path, on, cx) {
+  // Opens the file of a clicked link (link.js). A request left from an earlier run is dropped.
+  take(request, cx) {
+    if (!request || this.took === request.at) return;
+    this.took = request.at;
+    cx.spawn(async cx => {
+      setShared(OPEN, null);
+      if (Date.now() - request.at < 30000) this.open(request.path, request.on ?? null, cx, request.line);
+    });
+  }
+
+  goToLine(tab) {
+    if (!tab.line || !tab.editor) return;
+    tab.editor.set_selected_range(lineRange(tab.source, tab.line));
+    tab.line = null;
+  }
+
+  open(path, on, cx, line = null) {
     let at = this.tabs.findIndex(t => t.path === path && t.on === on);
     if (at < 0) { this.tabs.push(this.tab(path, on)); at = this.tabs.length - 1; this.save(); }
+    this.tabs[at].line = line;
+    this.goToLine(this.tabs[at]);
     this.select(at, cx);
   }
 
@@ -292,13 +311,14 @@ export default class Files extends View {
 
   load(tab, cx) {
     if (tab.loading) return;
+    if (isImage(tab.path) && !tab.code) return this.loadImage(tab, cx);
     tab.loading = true;
     cx.spawn(async cx => {
       let text = null, error = null;
       try {
         text = await readTextFile(tab.path, { on: tab.on });
         if (text === null) error = "This file is no longer available";
-        else if (text.includes("\0")) { text = null; error = "Binary file · no text preview (right-click its tab to download it)"; }
+        else if (text.includes("\0")) { text = null; error = "Binary file · no preview"; }
       } catch { error = "Cannot preview this file (binary, over 1 MB, or unreadable)"; }
       tab.loading = false;
       if (!this.tabs.includes(tab)) return;
@@ -311,6 +331,21 @@ export default class Files extends View {
       tab.editor?.release(); tab.editor = null;
       if (text !== null && !isMarkdown(tab.path)) this.edit(tab);
       else if (text !== null && tab.code) this.edit(tab);
+      this.goToLine(tab);
+      cx.notify();
+    });
+  }
+
+  loadImage(tab, cx) {
+    if (tab.image && Date.now() - tab.checked < 15000) return;
+    tab.loading = true;
+    cx.spawn(async cx => {
+      let asset = null, error = null;
+      try { asset = await cacheImage(tab.path, tab.on, tab.image); }
+      catch (e) { error = String(e?.message ?? e); }
+      tab.loading = false; tab.checked = Date.now();
+      if (!this.tabs.includes(tab) || (error && tab.image) || (asset === tab.image && error === tab.error)) return;
+      tab.image = asset; tab.error = error;
       cx.notify();
     });
   }
@@ -380,6 +415,7 @@ export default class Files extends View {
           { label: "Download to this computer", icon: "workspace-chrome/archive", action: "download" },
           { label: "Open in a pane", icon: "workspace-chrome/panel-right", action: "pane" },
           { label: "Open in a tab", icon: "workspace-chrome/square", action: "tab" },
+          ...(isDocument(path) ? [{ label: "Open in its default app", icon: "workspace-chrome/monitor", action: "outside" }] : []),
           { label: "Copy contents", icon: "workspace-chrome/file-text", action: "content" },
         ]),
         { label: "Copy path", icon: "workspace-chrome/layers", action: "path" },
@@ -394,6 +430,10 @@ export default class Files extends View {
         this.say(`Downloading ${basename(path)}…`, cx);
         const to = await download(path, on, part => this.say(`Downloading ${basename(path)}… ${Math.round(part * 100)}%`, cx));
         this.say(`Downloaded: ${basename(to)}`, cx, to);
+      } else if (action === "outside") {
+        this.say(`Opening ${basename(path)}…`, cx);
+        const to = await openOutside(path, on, part => this.say(`Downloading ${basename(path)}… ${Math.round(part * 100)}%`, cx));
+        this.say(to ? `Downloaded: ${basename(to)}` : null, cx, to);
       } else if (action === "pane") run("pane.split", { direction: "right", mod: "neos-alius", props: { file: path, on } });
       else if (action === "tab") run("tab.new", { name: basename(path), mod: "neos-alius", props: { file: path, on } });
       else if (action === "path") { cx.write_to_clipboard(path); this.say("Path copied", cx); }
@@ -488,8 +528,15 @@ export default class Files extends View {
 
   document(tab, t) {
     const md = isMarkdown(tab.path), hits = this.hits(), font = settings();
+    const pill = (id, label, action) => div().id(id).flex_none().px(11).py(5).rounded_full().border_1().border_color(t.border).text_size(12).cursor_pointer()
+      .text_color(t.foreground).hover(s => s.bg(t.hover)).on_click((_e, cx) => cx.spawn(cx => this.act(action, tab.path, tab.on, cx))).child(label);
     let body;
-    if (tab.text === null) body = div().flex_1().p(12).text_color(t.dim).child(tab.error || "Loading file…");
+    if (isImage(tab.path) && !tab.code && tab.image) body = h_flex().id(`files-image-${tab.id}`).flex_1().min_h(0).w_full().p(12).items_center().justify_center().overflow_hidden()
+      .child(image(tab.image).max_w_full().max_h_full());
+    else if (tab.text === null) body = v_flex().flex_1().p(14).gap(10).text_color(t.dim).child(tab.error || "Loading file…")
+      .when(Boolean(tab.error) && !tab.error.includes("no longer"), el => el.child(h_flex().gap(8)
+        .when(isDocument(tab.path), el => el.child(pill("files-outside", "Open in its default app", "outside")))
+        .child(pill("files-save", "Download", "download"))));
     else if (!this.rendered(tab)) body = tab.editor ? Editor.new(tab.editor).font_family(font.font_family).text_size(font.font_size).flex_1().min_h(0) : div().flex_1();
     else {
       const view = (id, text) => TextView.markdown(id, text).selectable(true).on_link_click((url, cx) => this.follow(url, tab, cx));
@@ -509,8 +556,8 @@ export default class Files extends View {
         .child(div().flex_1().min_w(0).truncate().px(6).text_size(11.5).text_color(t.dim).child(`${tab.on ? tab.on + " · " : ""}${tab.path}`))
         .when(Boolean(!this.paneOnly && tab.on === this.on && this.marks[tab.path]), el => el.child(chip(18).id("files-changes").cursor_pointer()
           .text_size(11).text_color(t.blocked).hover(s => s.bg(t.hover)).on_click(() => run("layout.select", { stack: "panel-body", child: "changes" })).child("Changes →")))
-        .when(md, el => el.child(div().id("files-mode").flex_none().px(9).py(4).rounded_full().text_size(11.5).cursor_pointer().text_color(t.muted).hover(s => s.bg(t.hover))
-          .on_click((_e, cx) => { tab.code = !tab.code; if (tab.code) this.edit(tab); this.hit = 0; this.save(); cx.notify(); }).child(tab.code ? "Preview" : "Source")))
+        .when(md || isSvg(tab.path), el => el.child(div().id("files-mode").flex_none().px(9).py(4).rounded_full().text_size(11.5).cursor_pointer().text_color(t.muted).hover(s => s.bg(t.hover))
+          .on_click((_e, cx) => { tab.code = !tab.code; tab.error = null; if (tab.code) this.edit(tab); if (!md) this.load(tab, cx); this.hit = 0; this.save(); cx.notify(); }).child(tab.code ? "Preview" : "Source")))
         .child(this.button("files-find", "search", this.finding === true, () => { this.finding = !this.finding; if (this.finding) this.finder.focus(); else this.finder.blur(); }, t))
         .when(!this.paneOnly, el => el.child(this.button("files-pane", "panel-right", false, cx => cx.spawn(cx => this.act("pane", tab.path, tab.on, cx)), t)))
         .child(this.button("files-down", "archive", false, cx => cx.spawn(cx => this.act("download", tab.path, tab.on, cx)), t)))
@@ -525,6 +572,7 @@ export default class Files extends View {
   render(cx) {
     if (this.menu) return this.menu.render(cx);
     if (!this.paneOnly) {
+      this.take(shared(OPEN), cx);
       if (!this.readingPane() && key() !== this.context?.key) this.refresh(cx);
       else this.refreshIfDue(cx);
     }
