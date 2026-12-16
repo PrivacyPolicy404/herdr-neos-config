@@ -3,7 +3,7 @@
 
 import { div, image, svg } from "gpui-kit";
 import { h_flex, v_flex } from "gpui-base";
-import { home, keys, layout, openOverlay, panes, shared, window } from "herdr";
+import { home, keys, layout, openOverlay, panes, shared, spaces, window } from "herdr";
 
 // Corner radii for every mod, as CSS variables would hold them. The pane radius in
 // layouts/neos.json is SHAPE.lg. Pills use .rounded_full().
@@ -96,6 +96,9 @@ export function label(tab, lead) {
   return (tab.name === prog || !tab.named) && telling ? live : base;
 }
 
+// What each tab shows, by tab id. Use it for an agent's tab too: names.get(agent.tab).
+export const tabNames = (ps = panes()) => new Map(spaces().flatMap((s) => s.tabs).map((tab) => [tab.id, label(tab, leadOf(tab.id, ps))]));
+
 // Opens the rename prompt for `tab`, filled with the name it shows, selected.
 export function renameTab(tab) {
   if (!tab) return;
@@ -170,6 +173,22 @@ export function prPill(t, id, pr, size = 10) {
       cx.open_url(pr.url);
     })
     .child(`#${pr.number}`);
+}
+
+// An agent row's first line: icon, "name · detail", time since `since`, status.
+// `extras`: elements between the text and the time. `max`: the name's widest, in px.
+export function agentHead(t, a, { name, detail, since, max, pic = icon(a.program, 16, t.foreground), muted = false, strong = false, compact = true, extras = [] }) {
+  return h_flex()
+    .h(20)
+    .gap(9)
+    .items_center()
+    .when(Boolean(pic), (el) => el.child(pic))
+    .child(h_flex().flex_1().min_w(0).gap(5).items_center()
+      .child(div().min_w(0).max_w(max).truncate().text_color(muted ? t.muted : t.foreground).when(strong, (el) => el.font_semibold()).child(name))
+      .when(Boolean(detail), (el) => el.child(div().flex_1().min_w(0).truncate().text_color(t.dim).child(`· ${detail}`))))
+    .children(extras)
+    .when(Boolean(since), (el) => el.child(div().flex_none().font_family(MONO).text_size(10.5).text_color(a.status === "idle" ? t.dim : t[a.status] ?? t.dim).child(duration(Date.now() - since))))
+    .child(statusMark(t, a.status, compact));
 }
 
 // Each agent's second-line data, by address, as the Agents panel last built it.

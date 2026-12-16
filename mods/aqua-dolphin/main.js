@@ -6,8 +6,8 @@
 
 import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex, InputState, Input } from "gpui-base";
-import { MONO, icon, RANK, SECTION, withShell, duration, statusMark, infoLine, agentLine, hasLine, leadOf, label, SHAPE } from "./neos.js";
-import { agents, panes, spaces, terminals, run, hc, theme, settings, props, closeOverlay, shared, setShared } from "herdr";
+import { RANK, SECTION, withShell, statusMark, agentHead, infoLine, agentLine, hasLine, tabNames, SHAPE } from "./neos.js";
+import { agents, spaces, terminals, run, hc, theme, settings, props, closeOverlay, shared, setShared } from "herdr";
 
 const PICK = new Set(["agent", "ctx", "new", "space"]);
 
@@ -74,9 +74,8 @@ export default class Picker extends View {
       addrs.forEach(walk);
       return n;
     };
-    const ps = panes();
-    const names = new Map(spaces().flatMap((w) => w.tabs).map((tab) => [tab.id, label(tab, leadOf(tab.id, ps))]));
-    const nameOf = (a) => names.get(a.tab) ?? a.tab_name;
+    const names = tabNames();
+    const nameOf = (a) => names.get(a.tab) ?? a.title;
     const groups = spaces().map((w) => {
       const ctxs = w.tabs
         .map((ctx) => {
@@ -224,7 +223,6 @@ export default class Picker extends View {
       if (r.kind === "agent") {
         const a = r.a;
         const d = agentLine(a.address);
-        const pic = icon(a.program, 16, t.foreground);
         return v_flex()
           .id(`pk-ag-${a.address}`)
           .mx(4)
@@ -237,13 +235,7 @@ export default class Picker extends View {
           .when(on, (el) => el.bg(t.hover))
           .hover((s) => s.bg(t.hover))
           .on_click(() => this.go(r))
-          .child(h_flex().h(20).gap(9).items_center()
-            .when(Boolean(pic), (el) => el.child(pic))
-            .child(h_flex().flex_1().min_w(0).gap(5).items_center()
-              .child(div().min_w(0).max_w(260).truncate().text_color(a.status === "idle" && !on ? t.muted : t.foreground).when(a.focused, (x) => x.font_semibold()).child(a.space_name))
-              .child(div().flex_1().min_w(0).truncate().text_color(t.dim).child(`· ${r.name}`)))
-            .when(Boolean(d?.since), (el) => el.child(div().flex_none().font_family(MONO).text_size(10.5).text_color(a.status === "idle" ? t.dim : t[a.status] ?? t.dim).child(duration(Date.now() - d.since))))
-            .child(statusMark(t, a.status, true)))
+          .child(agentHead(t, a, { name: a.space_name, detail: r.name, since: d?.since, max: 260, muted: a.status === "idle" && !on, strong: a.focused }))
           .when(r.h > 32, (el) => el.child(infoLine(t, `pk-${a.address}`, d)));
       }
       const who = r.mine.map((a) => a.program?.name ?? "agent").join(" · ");

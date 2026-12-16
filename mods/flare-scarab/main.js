@@ -3,8 +3,8 @@
 
 import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex } from "gpui-base";
-import { MONO, find, narrow, chevron, button, treeLine, leadOf, label as tabLabel, icon, RANK, SECTION, withShell, duration, statusMark, prColor, prTip, prPill, infoLine, SHAPE, nested, popover } from "./neos.js";
-import { agents, terminals, panes, focused, spaces, run, theme, shared, setShared, setAgentOrder, openOverlay, closeOverlay, props, window, layout, setBadge, home, readTextFile, watchFolder, checking, exec } from "herdr";
+import { find, narrow, chevron, button, treeLine, tabNames, icon, RANK, SECTION, withShell, duration, statusMark, agentHead, infoLine, SHAPE, nested, popover } from "./neos.js";
+import { agents, terminals, panes, focused, run, theme, shared, setShared, setAgentOrder, openOverlay, closeOverlay, props, window, layout, setBadge, home, readTextFile, watchFolder, checking, exec } from "herdr";
 
 // Claude Code reports done when its turn ends, also while a monitor or a background
 // command still runs. Its session file (~/.claude/sessions/<pid>.json) then says
@@ -417,7 +417,7 @@ export default class Agents extends View {
     // otherwise read the same.
     // Read the pane snapshot once: every host read copies the whole list into JS.
     const paneList = panes();
-    const tabLabels = new Map(spaces().flatMap(s => s.tabs).map(tab => [tab.id, tabLabel(tab, leadOf(tab.id, paneList))]));
+    const tabLabels = tabNames(paneList);
     const labels = new Map(list.map(a => [a.address, tabLabels.get(a.tab) ?? (a.title || a.program?.name || "")]));
     const label = (a) => labels.get(a.address);
     const detail = new Map(list.map(a => [a.address, /^\d+$/.test(label(a)) ? null : label(a)]));
@@ -504,6 +504,7 @@ export default class Agents extends View {
       const full = byPriority || isPinned;
       const name = full ? a.space_name || label(a) : more ?? (/^\d+$/.test(label(a)) ? a.program?.name || label(a) : label(a));
       const line2 = info(a);
+      const hovered = this.hovered === a.address;
       return v_flex()
         .id(`ag-${a.address}`)
         .px(8)
@@ -522,21 +523,25 @@ export default class Agents extends View {
           cx.notify();
         })
         .on_click(() => run("pane.focus", { pane: a.pane }))
-        .child(h_flex().h(20).items_center().gap(9)
-        .when(Boolean(pic), el => el.child(div().id(`agent-fold-${a.address}`)
-          .when(subs.length > 0, el => el.on_click((_e, cx) => {
-            cx.stop_propagation();
-            this.opened.has(a.address) ? this.opened.delete(a.address) : this.opened.add(a.address);
-            cx.notify();
-          })).child(pic)))
-        .child(h_flex().flex_1().min_w(0).gap(5).items_center()
-          .child(div().min_w(0).max_w(full && more ? 120 : 200).truncate().text_color(idle ? t.muted : t.foreground).child(name))
-          .when(full && Boolean(more), el => el.child(div().flex_1().min_w(0).truncate().text_color(t.dim).child(`\u00b7 ${more}`))))
-        .when(Boolean(machine), el => el.child(div().text_size(10).text_color(t.dim).child(machine)))
-        .when(subs.length > 0, el => el.child(fold(a, subs)))
-        .when(this.hovered === a.address, el => el.child(pin))
-        .when(this.hovered !== a.address && Boolean(when), el => el.child(div().flex_none().font_family(MONO).text_size(10.5).text_color(a.status === "idle" ? t.dim : t[a.status] ?? t.dim).child(duration(now - when))))
-        .child(this.status(t, a, byPriority && !isPinned)))
+        .child(agentHead(t, a, {
+          name,
+          detail: full ? more : null,
+          since: hovered ? null : when,
+          max: full && more ? 120 : 200,
+          muted: idle,
+          compact: byPriority && !isPinned,
+          pic: pic && div().id(`agent-fold-${a.address}`)
+            .when(subs.length > 0, el => el.on_click((_e, cx) => {
+              cx.stop_propagation();
+              this.opened.has(a.address) ? this.opened.delete(a.address) : this.opened.add(a.address);
+              cx.notify();
+            })).child(pic),
+          extras: [
+            machine && div().text_size(10).text_color(t.dim).child(machine),
+            subs.length > 0 && fold(a, subs),
+            hovered && pin,
+          ].filter(Boolean),
+        }))
         .when(Boolean(line2), (el) => el.child(line2));
     };
 
