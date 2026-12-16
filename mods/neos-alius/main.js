@@ -4,12 +4,12 @@ import { View, div, image, svg } from "gpui-kit";
 import { v_flex, h_flex, Editor, EditorState, Input, InputState, ScrollHandle, Scrollbar, TextView, v_virtual_list } from "gpui-base";
 import { spaces, panes, focused, exec, readTextFile, watchFolder, theme, settings, window, props, run, notify, shared, setShared, checking } from "herdr";
 import { ask, Menu } from "./menu.js";
-import { cacheImage, cleanCache, download, fileTypes, listFiles, openOutside, reveal } from "./download.js";
+import { cacheImage, cleanCache, download, downloadFolder, fileTypes, folderSize, listFiles, openOutside, reveal } from "./download.js";
 import { goneIn, markColor, summary } from "./git.js";
 import { fileIcon } from "./icons.js";
 import { SHAPE, chip, tilde } from "./neos.js";
 import { ROW, isTop, markOf, onScreen, repoLabel, storeOf, sweep, touch } from "./repos.js";
-import { OPEN, basename, commonTypes, frontMatter, isDocument, isImage, isMarkdown, isSvg, lineRange, matches, rank, resolveLink, sections, under } from "./util.js";
+import { OPEN, basename, commonTypes, frontMatter, isDocument, isImage, isMarkdown, isSvg, lineRange, matches, rank, resolveLink, sections, sizeLabel, under } from "./util.js";
 
 // The panels share data in one VM, but their host tasks belong to separate copies.
 const scans = globalThis[Symbol.for("herdr.repoStatus.v2")] ??= new Map();
@@ -63,6 +63,8 @@ function location() {
 }
 const key = () => JSON.stringify(location());
 const LANG = { ts: "js", tsx: "js", mts: "js", cts: "js", jsx: "js", mjs: "js", toml: "yaml", jsonc: "json", svelte: "html", vue: "html" };
+// A folder over either of these asks before it downloads.
+const LARGE = { size: 50 * 1024 * 1024, files: 5000 };
 const PER_FOLDER = 500, TOTAL = 5000, SAVED = "neos-alius.tabs", PANES = "neos-alius.panes", TO_PANE = "neos-alius.to-pane", ZOOM = "neos-alius.zoom";
 
 async function directory(path, on) {
@@ -508,7 +510,7 @@ export default class Files extends View {
   popup(path, on, dir, cx) {
     cx.spawn(async cx => {
       const action = await ask([
-        ...(dir ? [] : [
+        ...(dir ? [{ label: "Download to this computer", icon: "workspace-chrome/archive", action: "folder" }] : [
           { label: "Download to this computer", icon: "workspace-chrome/archive", action: "download" },
           { label: "Open in a pane", icon: "workspace-chrome/panel-right", action: "pane" },
           { label: "Open in a tab", icon: "workspace-chrome/square", action: "tab" },
@@ -527,6 +529,18 @@ export default class Files extends View {
         this.say(`Downloading ${basename(path)}…`, cx);
         const to = await download(path, on, part => this.say(`Downloading ${basename(path)}… ${Math.round(part * 100)}%`, cx));
         this.say(`Downloaded: ${basename(to)}`, cx, to);
+      } else if (action === "folder") {
+        this.say(`Checking ${basename(path)}…`, cx);
+        const found = await folderSize(path, on);
+        if (!found || found.size > LARGE.size || found.files > LARGE.files) {
+          this.say(null, cx);
+          const go = await ask([{ label: "Download anyway", icon: "workspace-chrome/archive", action: "go" }, { label: "Cancel", icon: "workspace-chrome/x", action: null }], cx,
+            `${found ? `Large folder: ${sizeLabel(found.size)} in ${String(found.files).replace(/\B(?=(\d{3})+$)/g, ",")} files.` : "Could not tell how large this folder is."} It may take several minutes.`);
+          if (go !== "go") return;
+        }
+        this.say(`Packing ${basename(path)}…`, cx);
+        const { to, skipped } = await downloadFolder(path, on, part => this.say(`Downloading ${basename(path)}… ${Math.round(part * 100)}%`, cx));
+        this.say(`Downloaded: ${basename(to)}${skipped.length ? ` (without ${skipped.join(", ")})` : ""}`, cx, to);
       } else if (action === "outside") {
         this.say(`Opening ${basename(path)}…`, cx);
         const to = await openOutside(path, on, part => this.say(`Downloading ${basename(path)}… ${Math.round(part * 100)}%`, cx));

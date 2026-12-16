@@ -104,13 +104,24 @@ export const isImage = path => /\.(png|jpe?g|gif|webp|bmp|tiff?|ico|svg)$/i.test
 // Types that only show content. Anything else could run, so it is never started from here.
 export const isDocument = path => isImage(path) || /\.(pdf|docx?|xlsx?|pptx?|od[tsp]|csv|txt|md|html?|mp4|mov|mkv|webm|mp3|wav|flac|ogg|m4a)$/i.test(path);
 
-/** The spellings of a clicked path to look up: as written, then without its line suffix. */
+/**
+ * The spellings of a clicked path to look up, longest first: as written, without the punctuation
+ * of the sentence around it, without its line suffix, and then without its last words, because
+ * Herdr's detector lets a path run on over spaces.
+ */
 export function linkPaths(raw) {
-  const uri = raw.match(/^file:\/\/[^/]*(\/.*)$/i);
+  const uri = raw.match(/^file:\/\/[^/]*(\/.*)$/i), out = new Set();
   if (uri) { try { raw = decodeURIComponent(uri[1]); } catch { raw = uri[1]; } }
-  const bare = raw.replace(/(:\d+(?:[:-]\d+)*|#L\d+(?:-L?\d+)?):?$/i, "");
-  return bare && bare !== raw ? [raw, bare] : [raw];
+  for (let text = raw, n = 0; text && n < 20 && (!n || (!uri && text.includes("/"))); n++) {
+    const plain = text.replace(/[\s.,;:!?*…)\]}'"»]+$/, "");
+    for (const p of [text, plain, plain.replace(/(:\d+(?:[:-]\d+)*|#L\d+(?:-L?\d+)?)$/i, "")]) if (p) out.add(p);
+    text = text.slice(0, Math.max(0, text.lastIndexOf(" ")));
+  }
+  return [...out];
 }
+
+/** "340 MB" or "1.2 GB". */
+export const sizeLabel = bytes => bytes < 1024 ** 3 ? `${Math.max(1, Math.round(bytes / 1024 ** 2))} MB` : `${(bytes / 1024 ** 3).toFixed(1)} GB`;
 
 /** The offset range of a 1-based line. */
 export function lineRange(text, line) {

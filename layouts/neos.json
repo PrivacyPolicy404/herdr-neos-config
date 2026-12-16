@@ -6,6 +6,14 @@
   },
   "toast": "grand-mole",
   "link_handlers": ["neos-alius"],
+  "options": {
+    "local_links": {
+      "kind": "switch",
+      "label": "Open local links in Files",
+      "description": "Ctrl-click a file path in a terminal on this computer, WSL included, to open it in the Files panel instead of its default app.",
+      "default": false
+    }
+  },
   "type": "row",
   "children": [
     {
