@@ -302,7 +302,7 @@ export default class Graph extends View {
         .when(!rows.length, (el) => el.child(div().p(12).text_color(t.dim).child(empty)))
         .when(rows.length > 0, (el) => el
           .child(div().size_full().child(v_virtual_list("graph-list", rows.length, rows.map((r) => r.h), (i) => rows[i].key,
-            (range) => rows.slice(range.start, range.end).map((r) => this.drawRow(r, t, now))).size_full()
+            (range) => rows.slice(range.start, range.end).map((r) => this.drawRow(r, t, now).id(r.key))).size_full()
             .on_item_click((key, cx) => this.pickRow(rows.find((r) => r.key === key), cx))))
           .child(Scrollbar.vertical("graph-list").viewport_from_layout().absolute().inset_0())));
   }

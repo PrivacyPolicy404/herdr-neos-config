@@ -482,7 +482,7 @@ export default class Changes extends View {
       .child(div().flex_1().min_h(44).when(!many || Boolean(this.open), (e) => e.max_h(rows.length * ROW + 12)).relative().border_b(1).border_color(t.border)
         .when(!rows.length, (e) => e.child(div().p(14).text_color(t.dim).child(empty)))
         .when(rows.length > 0, (e) => e.child(div().absolute().inset_0().p(6).child(v_virtual_list("changes-list", rows.length, ROW, (i) => rows[i].key,
-          (range) => rows.slice(range.start, range.end).map((row) => this.drawRow(row, t))).size_full()
+          (range) => rows.slice(range.start, range.end).map((row) => this.drawRow(row, t).id(row.key))).size_full()
           .on_item_click((key, cx) => this.pickRow(rows.find((row) => row.key === key), cx))))
           .child(Scrollbar.vertical("changes-list").viewport_from_layout().absolute().inset_0())))
       .when(this.limited, el => el.child(div().px(12).py(4).text_size(11).text_color(t.dim).child("Showing the first 1,000 changed files")))
