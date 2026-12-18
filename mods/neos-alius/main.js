@@ -662,7 +662,6 @@ export default class Files extends View {
       .children(notes.map(text => div().flex_none().px(14).pt(8).text_size(12).text_color(t.dim).child(text)))
       .child(div().flex_1().min_h(0).relative().when(rows.length > 0, el => el
         .child(div().size_full().p(6).child(v_virtual_list(id, rows.length, ROW, i => rows[i].key,
-          // Without an id a row does not repaint when the pointer enters or leaves it.
           range => rows.slice(range.start, range.end).map(row => (searching ? this.foundRow(row, t) : this.treeRow(row, t)).id(row.key))).size_full()
           .on_item_click((key, cx) => this.pickRow(at(key), cx))
           .on_item_secondary_click((key, _e, cx) => { const row = at(key); if (row && !row.gone) this.popup(under(this.root, row.path), this.on, row.dir === true, cx); })))
