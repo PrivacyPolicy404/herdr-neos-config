@@ -87,7 +87,7 @@ ${ENTER}
 tmp=$(mktemp "\${TMPDIR:-/tmp}/herdr-folder.XXXXXX"); trap 'rm -f "$tmp" "$tmp.err"' EXIT
 { find . \\( "$@" \\) -prune -o \\( -type f -o -type d \\) -print0 | tar --format=pax --null --no-recursion -czf - -T -; } 2>"$tmp.err" | head -c ${MAX_FOLDER + 1} > "$tmp"
 size=$(($(wc -c < "$tmp")))
-[ "$size" -gt ${MAX_FOLDER} ] || gzip -t "$tmp" 2>/dev/null || { head -n 1 "$tmp.err" >&2; exit 1; }
+[ "$size" -gt ${MAX_FOLDER} ] || gzip -t "$tmp" 2>/dev/null || [ $? -eq 2 ] || { head -n 1 "$tmp.err" >&2; exit 1; }
 printf '%s\\n%s\\n' "$tmp" "$size"
 [ ! -s "$tmp.err" ] || echo 'files that could not be read'
 find . \\( "$@" \\) -prune -print -o -type l -print 2>/dev/null | while IFS= read -r p; do if [ -L "$p" ]; then echo links; else basename "$p"; fi; done | sort -u
