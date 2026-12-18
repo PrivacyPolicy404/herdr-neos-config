@@ -107,8 +107,7 @@ export const isDocument = path => isImage(path) || /\.(pdf|docx?|xlsx?|pptx?|od[
 
 /**
  * The spellings of a clicked path to look up, longest first: as written, without the punctuation
- * of the sentence around it, without its line suffix, and then without its last words, because
- * Herdr's detector lets a path run on over spaces.
+ * of the sentence around it, without its line suffix, and then without its last words.
  */
 export function linkPaths(raw) {
   const uri = raw.match(/^file:\/\/[^/]*(\/.*)$/i), out = new Set();

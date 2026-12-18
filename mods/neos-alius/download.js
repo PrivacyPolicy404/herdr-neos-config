@@ -8,7 +8,7 @@ const MAX = 100 * 1024 * 1024, MAX_FOLDER = 500 * 1024 * 1024;
 let serial = 0;
 
 const ok = (r, what) => { if (r.code !== 0) throw new Error(r.stderr.trim().split("\n")[0] || what); return r.stdout; };
-// With "This computer" in WSL, local commands run inside it and reach Windows through its .exe programs.
+// True when "This computer" is a WSL distribution.
 const inWsl = () => window()?.platform === "windows" && Boolean(settings()?.wsl);
 const toWindows = async path => ok(await exec("wslpath", ["-w", path]), "Cannot reach this path from Windows").trim();
 const powershell = (script, on, timeout = 120000) => exec(!on && inWsl() ? "powershell.exe" : "powershell", ["-NoProfile", "-NonInteractive", "-Command", "$ErrorActionPreference='Stop'; [Console]::OutputEncoding=[System.Text.UTF8Encoding]::new($false); " + script], { on, timeout });
@@ -34,7 +34,7 @@ async function copy(path, on, target, progress, max = MAX) {
   const windows = window()?.platform === "windows";
   const { size, read } = await reader(path, on);
   if (!Number.isFinite(size)) throw new Error("Cannot read this file");
-  if (size > max) throw new Error("This file is over 100 MB");
+  if (size > max) throw new Error(`This file is over ${max / 1024 / 1024} MB`);
   const stamp = `herdr-${Date.now()}-${++serial}`, parts = [];
   const temp = windows && !inWsl() ? `${home()}/AppData/Local/Temp/${stamp}` : `/tmp/${stamp}`;
   try {
@@ -120,7 +120,7 @@ async function pack(path, on) {
     + `[Console]::Write($tmp+[char]10+(Get-Item -LiteralPath $tmp).Length+[char]10+(@(${skip.map(psq).join(",")} | Where-Object { Test-Path -LiteralPath (Join-Path $d.FullName $_) }) -join [char]10))`, on, 600000), "Packing the folder failed");
 }
 
-// Windows' own tar: another one in PATH may read "C:" as the name of a machine.
+// Sets $tar to Windows' own tar.exe.
 const TAR = "$tar=Join-Path $env:SystemRoot 'System32\\tar.exe'; if(-not (Test-Path -LiteralPath $tar)){ throw 'Downloading a folder needs tar.exe, in Windows 10 version 1803 or later' };";
 
 /** Copies a folder to a free name in Downloads. Resolves with { to, skipped }: its path and what was left out. */
