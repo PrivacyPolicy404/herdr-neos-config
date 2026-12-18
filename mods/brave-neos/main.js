@@ -2,20 +2,13 @@ import { View, div, svg } from "gpui-kit";
 import { h_flex, ScrollHandle } from "gpui-base";
 // Clone of the shipped tabs mod. Rename (double-click, the dark-panther menu,
 // or the "brave-neos.rename" key) starts with the name the tab shows, selected.
-import { find, leadOf, label, icon, button, SHAPE } from "./neos.js";
+import { find, leadOf, label, renameTab, icon, button, SHAPE } from "./neos.js";
 import { spaces, run, openOverlay, theme, window, shared, layout, settings, nextCommand } from "herdr";
-
-// Herdr's own rename starts empty on a tab it named; start with what the tab shows.
-function rename(tab) {
-  if (!tab) return;
-  openOverlay({ mod: "prompt", kind: "dialog", width: 380, height: 216,
-    props: { title: "rename tab", value: label(tab, leadOf(tab.id)), hint: "empty: its number", command: { name: "tab.rename", args: { id: tab.id } } } });
-}
 
 export default class Tabs extends View {
   init(_props, cx) {
     cx.spawn(async () => {
-      for (;;) if (await nextCommand() === "rename") rename(spaces().find(p => p.active)?.tabs?.find(c => c.active));
+      for (;;) if (await nextCommand() === "rename") renameTab(spaces().find(p => p.active)?.tabs?.find(c => c.active));
     });
     this.pressed = null;
     this.scroll = ScrollHandle.new();
@@ -96,7 +89,7 @@ export default class Tabs extends View {
         .when(i <= active, el => el.on_size_change((_size, cx) => { this.scroll.scroll_to_item(active); cx.notify(); }))
         .border(1).border_color(c.active ? t.border : t.chrome).bg(c.active ? t.raised : t.chrome).text_color(c.active ? t.foreground : t.muted)
         .hover(s => s.bg(t.hover))
-        .on_mouse_down("left", (e, cx) => { cx.stop_propagation(); this.pressed = i; if (e.click_count === 2) rename(c); })
+        .on_mouse_down("left", (e, cx) => { cx.stop_propagation(); this.pressed = i; if (e.click_count === 2) renameTab(c); })
         .on_mouse_up("left", () => {
           const from = this.pressed; this.pressed = null;
           if (from !== null && from !== i) run("tab.move", { id: shown[from].id, index: space.tabs.findIndex(x => x.id === c.id) + 1 });

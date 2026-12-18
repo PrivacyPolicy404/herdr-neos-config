@@ -1,13 +1,14 @@
 // Context menus (Herdr's items). Opened as a popup with
 // props { tab: "pane" | "tab" | "space" | "global", target }.
 // ↑/↓ move, Enter runs, Esc closes. An item is [label, command, args];
-// a command "worktree" opens the worktree dialog instead.
+// a command "worktree" opens the worktree dialog instead, "tab.rename" the rename
+// prompt with the name the tab shows, and "copy-name" copies args.name.
 // Clone of the shipped menu: a space gets New tab (as cmd-t there), and a
-// tab's Rename goes to brave-neos, which starts with the name the tab shows.
+// space and a tab get Copy name.
 
 import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex } from "gpui-base";
-import { keyLabel, SHAPE, nested, popover } from "./neos.js";
+import { keyLabel, label, leadOf, renameTab, SHAPE, nested, popover } from "./neos.js";
 import { run, props, closeOverlay, openOverlay, theme, terminals, spaces, panes, exec } from "herdr";
 
 // Where a space is now: its first terminal's live folder, else where it was made.
@@ -58,15 +59,20 @@ function items(p, git) {
         ...(inTab ? [["Close pane", "pane.close", { pane: tg.pane }]] : []),
       ];
     }
-    case "tab":
+    case "tab": {
+      const tab = spaces().flatMap((s) => s.tabs ?? []).find((c) => c.id === tg.id);
+      if (!tab) return [];
       return [
-        ["Rename", "tab.rename", { id: tg.id, prefill: true }],
+        ["Rename", "tab.rename", { tab }],
+        ["Copy name", "copy-name", { name: label(tab, leadOf(tab.id)) }],
         ["New tab", "tab.new", { space: tg.space }],
         ["Close", "tab.close", { id: tg.id }],
       ];
+    }
     case "space":
       return [
         ["Rename", "space.rename", { id: tg.id }],
+        ["Copy name", "copy-name", { name: spaces().find((s) => s.id === tg.id)?.name ?? "" }],
         ["New tab", "tab.new", { space: tg.id }],
         ...(git ? [["New worktree", "worktree", { space: tg.id, action: "new" }], ["Open worktree", "worktree", { space: tg.id, action: "open" }]] : []),
         ...(git === "linked" ? [["Remove worktree", "worktree", { space: tg.id, action: "remove" }]] : []),
@@ -85,7 +91,7 @@ function items(p, git) {
 }
 
 function menuIcon(command, args) {
-  const name = command.endsWith(".close") ? "x" : command.endsWith(".rename") ? "square-pen" : command.endsWith(".new") ? "plus" : command === "worktree" ? "git-branch" : command === "app.help" ? "terminal" : command === "app.theme" ? "settings" : command === "pane.split" ? (args?.direction === "down" ? "panel-bottom" : "panel-right") : command === "pane.zoom" ? "square" : "terminal";
+  const name = command.endsWith(".close") ? "x" : command.endsWith(".rename") ? "square-pen" : command === "copy-name" ? "files" : command.endsWith(".new") ? "plus" : command === "worktree" ? "git-branch" : command === "app.help" ? "terminal" : command === "app.theme" ? "settings" : command === "pane.split" ? (args?.direction === "down" ? "panel-bottom" : "panel-right") : command === "pane.zoom" ? "square" : "terminal";
   return `mods/workspace-chrome/${name}.svg`;
 }
 
@@ -114,8 +120,8 @@ export default class Menu extends View {
     if (!it) return;
     closeOverlay(props()?.overlay);
     if (it[1] === "worktree") openOverlay({ mod: "worktree", kind: "dialog", ...(it[2].action === "open" ? { width: 560, height: 480 } : { width: 440, height: 260 }), props: it[2] });
-    // brave-neos renames the shown tab: show this one first.
-    else if (it[2].prefill) { run("tab.select", { id: it[2].id }); run("brave-neos.rename"); }
+    else if (it[1] === "tab.rename") renameTab(it[2].tab);
+    else if (it[1] === "copy-name") cx.write_to_clipboard(it[2].name);
     else run(it[1], it[2]);
   }
 

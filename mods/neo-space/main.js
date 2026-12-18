@@ -4,12 +4,12 @@
 // sticks to the top while its tabs scroll by.
 // Worktrees sit under their checkout, machines get a header once one isn't this
 // computer. Agent state lives in the agents list, not here. Click to switch,
-// right-click for its menu, drag to reorder, chevron to list its tabs.
+// right-click a space or a tab for its menu, drag to reorder, chevron to list its tabs.
 
 import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex, ScrollHandle } from "gpui-base";
 import { MONO, narrow, tilde, chevron, button, treeLine, leadOf, label, icon, SHAPE } from "./neos.js";
-import { spaces, machines, panes, run, openOverlay, exec, hc, theme, shared, setShared, watchFolder, window } from "herdr";
+import { spaces, machines, panes, run, openOverlay, exec, hc, theme, watchFolder, window } from "herdr";
 
 // Where a space is now: its first terminal's live folder, else where it was made.
 // `ps`: panes(), read once by the caller (each read copies every pane).
@@ -271,9 +271,10 @@ export default class Spaces extends View {
     });
   }
 
-  menu(w) {
+  // kind: "space" or "tab", with the target dark-panther takes.
+  menu(kind, target) {
     // A popup is as tall as its items; height is only the most.
-    openOverlay({ mod: "dark-panther", kind: "popup", frame: "none", width: 200, height: 260, props: { tab: "space", target: { id: w.id } } });
+    openOverlay({ mod: "dark-panther", kind: "popup", frame: "none", width: 200, height: 260, props: { tab: kind, target } });
   }
 
   orderingDue(now) {
@@ -448,7 +449,7 @@ export default class Spaces extends View {
         } else if (from === w.id) run("space.select", { id: w.id });
         cx.notify();
       })
-      .on_mouse_down("right", () => this.menu(w))
+      .on_mouse_down("right", () => this.menu("space", { id: w.id }))
       .child(
         h_flex()
           .gap(7)
@@ -496,6 +497,7 @@ export default class Spaces extends View {
             .when(on, (el) => el.bg(t.selected))
             .hover((s) => s.bg(t.hover).text_color(t.foreground))
             .on_click(() => { run("space.select", { id: w.id }); run("tab.select", { id: tab.id }); })
+            .on_mouse_down("right", () => this.menu("tab", { id: tab.id, space: w.id }))
             .when(Boolean(mark), (el) => el.child(mark))
             .child(div().flex_1().min_w(0).truncate().child(label(tab, lead)))
             .child(h_flex().flex_none().max_w(140).gap(3).items_center().font_family(MONO).text_size(10).text_color(t.dim)
@@ -544,18 +546,6 @@ export default class Spaces extends View {
   render() {
     const t = theme();
     const collapsed = narrow();
-    const palette = ["ansi6", "ansi3", "ansi4", "ansi5", "ansi2", "ansi1"];
-    const sp = spaces();
-    const ids = new Set(sp.map(p => p.id));
-    const kept = Object.fromEntries(Object.entries(shared("space.colors") ?? {}).filter(([id]) => ids.has(id)));
-    let changed = Object.keys(kept).length !== Object.keys(shared("space.colors") ?? {}).length;
-    for (const p of sp) {
-      if (kept[p.id] || p.name === "~") continue;
-      const uses = c => Object.values(kept).filter(v => v === c).length;
-      kept[p.id] = palette.reduce((best, c) => uses(c) < uses(best) ? c : best);
-      changed = true;
-    }
-    if (changed) setShared("space.colors", kept);
     return v_flex().size_full().min_h(0).bg(t.chrome).text_size(13)
       .child(h_flex().h(24).pl(16).pr(12).items_center().justify_between().text_size(11.5).text_color(t.dim)
         .when(!collapsed, el => el.child("Spaces"))

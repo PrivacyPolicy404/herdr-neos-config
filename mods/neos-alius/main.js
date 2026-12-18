@@ -8,8 +8,8 @@ import { cacheImage, cleanCache, download, downloadFolder, fileTypes, folderSize
 import { goneIn, markColor, summary } from "./git.js";
 import { fileIcon } from "./icons.js";
 import { SHAPE, chip, tilde } from "./neos.js";
-import { ROW, isTop, markOf, onScreen, repoLabel, storeOf, sweep, touch } from "./repos.js";
-import { OPEN, basename, commonTypes, frontMatter, isDocument, isImage, isMarkdown, isSvg, lineRange, matches, rank, resolveLink, sections, sizeLabel, under } from "./util.js";
+import { ROW, isTop, markOf, onScreen, repoLabel, storeOf, sweep, touch, under } from "./repos.js";
+import { OPEN, basename, commonTypes, frontMatter, isDocument, isImage, isMarkdown, isSvg, lineRange, matches, rank, resolveLink, sections, sizeLabel } from "./util.js";
 
 // The panels share data in one VM, but their host tasks belong to separate copies.
 const scans = globalThis[Symbol.for("herdr.repoStatus.v2")] ??= new Map();
@@ -676,7 +676,7 @@ export default class Files extends View {
       .children(notes.map(text => div().flex_none().px(14).pt(8).text_size(12).text_color(t.dim).child(text)))
       .child(div().flex_1().min_h(0).relative().when(rows.length > 0, el => el
         .child(div().size_full().p(6).child(v_virtual_list(id, rows.length, ROW, i => rows[i].key,
-          range => rows.slice(range.start, range.end).map(row => searching ? this.foundRow(row, t) : this.treeRow(row, t))).size_full()
+          range => rows.slice(range.start, range.end).map(row => (searching ? this.foundRow(row, t) : this.treeRow(row, t)).id(row.key))).size_full()
           .on_item_click((key, cx) => this.pickRow(at(key), cx))
           .on_item_secondary_click((key, _e, cx) => { const row = at(key); if (row && !row.gone) this.popup(under(this.root, row.path), this.on, row.dir === true, cx); })))
         .child(Scrollbar.vertical(id).viewport_from_layout().absolute().inset_0())));

@@ -30,11 +30,11 @@ Each mod is a clone of a stock Herdr mod. Clones get no Herdr updates.
 
   ![air-hummingbird](shots/air-hummingbird.png)
 
-- `neo-space` (clone of `spaces`): shows spaces in order and where each tab lives, not agent state. A space groups work, not a folder, so it shows no folder, branch or color. Every space is a rounded surface in the card fill, with no border and 4 px between spaces. Folded, it shows its name and tab count (highlighted when you are in it). Open, its tabs hang under the name from a tree line (├ for each tab, a rounded └ for the last), each with its folder and `@branch`, and the active tab is highlighted. Opening a space only adds its tabs, so nothing above it moves. Tabs and spaces keep their ↑ahead ↓behind. Click a tab to show it. While an open space's tabs scroll by, its header sticks to the top of the list in the card's fill, with a quiet line under it, and the next space's header pushes it away, as in Slack.
+- `neo-space` (clone of `spaces`): shows spaces in order and where each tab lives, not agent state. A space groups work, not a folder, so it shows no folder, branch or color. Every space is a rounded surface in the card fill, with no border and 4 px between spaces. Folded, it shows its name and tab count (highlighted when you are in it). Open, its tabs hang under the name from a tree line (├ for each tab, a rounded └ for the last), each with its folder and `@branch`, and the active tab is highlighted. Opening a space only adds its tabs, so nothing above it moves. Tabs and spaces keep their ↑ahead ↓behind. Click a tab to show it. Right-click a tab or a space to rename it or copy its name. While an open space's tabs scroll by, its header sticks to the top of the list in the card's fill, with a quiet line under it, and the next space's header pushes it away, as in Slack.
 
   ![neo-space](shots/neo-space.png)
 
-- `aqua-dolphin` (clone of `picker`, `cmd-p` and `cmd-k`): opens as a centered Herdr dialog, which dims the window. It lists agents first, in the Agents panel's priority sections, and opens on the most urgent agent you are not in. All spaces fold below. Its agent rows use the Agents panel's row parts from `lib/neos.js`, and each agent's line data, which `flare-scarab` puts on `globalThis`. The search also matches an agent's PR number (`12273` or `#12273`). `cmd-]` and `cmd-[` step through agents in that order. The space tile shows the first letter or digit of the name, so a name that starts with an emoji gets a letter.
+- `aqua-dolphin` (clone of `picker`, `cmd-p` and `cmd-k`): opens as a centered Herdr dialog, which dims the window. It lists agents first, in the Agents panel's priority sections, and opens on the most urgent agent you are not in. All spaces fold below. A tab has the same name here as in the tab strip: an unnamed tab shows its agent's title, not its number. Its agent rows use the Agents panel's row parts from `lib/neos.js`, and each agent's line data, which `flare-scarab` puts on `globalThis`. The search also matches an agent's terminal title, which is the session name in Claude Code, and its PR number (`12273` or `#12273`). `cmd-]` and `cmd-[` step through agents in that order. The space tile shows the first letter or digit of the name, so a name that starts with an emoji gets a letter.
 
   ![aqua-dolphin](shots/aqua-dolphin.png)
 
@@ -50,7 +50,7 @@ Each mod is a clone of a stock Herdr mod. Clones get no Herdr updates.
 
   ![grand-mole](shots/grand-mole.png)
 
-- `dark-panther` (clone of `menu`): a pane's menu has Rename, and shortcuts show as `⌘⇧D`.
+- `dark-panther` (clone of `menu`): a pane's menu has Rename, a tab's and a space's menu have Copy name, and shortcuts show as `⌘⇧D`.
 
   ![dark-panther](shots/dark-panther.png)
 
